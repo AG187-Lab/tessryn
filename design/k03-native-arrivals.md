@@ -77,6 +77,32 @@ Physical scheduling claims require a qualified platform and clock. The
 [inference performance plan](inference-performance.md) supplies the later
 workload and qualification gates for choosing an inference quantum.
 
+## Removable media selector rehearsal
+
+The opt-in media build reads `\EFI\BOOT\TESSRYN.CFG` from the EFI executable's
+own boot volume before exiting boot services. The file holds the same two
+bytes as the workload selector, scenario followed by quantum. The loader
+opens the file read-only, reads at most three bytes and passes the selection
+by value. Missing or malformed files stop the image before starting the AP.
+Use the same EFI executable for both arms, with a separately hashed ISO for
+each selection. [UEFI media access protocols](https://uefi.org/specs/UEFI/2.10_A/13_Protocols_Media_Access.html#simple-file-system-protocol).
+
+The rehearsal uses QEMU and OVMF. It checks the firmware selector and compares
+the complete emulated COM1 kernel output with the reference debug trace.
+
+```sh
+python3 tools/k03_workload_media_probe.py --out build/k03-workload-media-proof --allow-qemu
+python3 tools/k03_workload_media_probe.py --verify build/k03-workload-media-proof
+```
+
+On a physical machine, record the exact board, CPU and UEFI configuration.
+Verify an out-of-band reset into known-good media and rehearse capture from
+firmware boot through the workload's terminal record, including any serial
+drain time. Check the BSP and AP topology, interrupt routing and timer
+ownership, and calibrate the reference clock and local APIC timer against an
+independent clock before authorizing timed boots. Follow the
+[physical intake procedure](hardware-intake.md) on the selected machine.
+
 ## Verified QEMU comparison
 
 The capture at `e6ff3db5335583c39968580f3af04640d6f525d8` passed all 13

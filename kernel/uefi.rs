@@ -79,6 +79,11 @@ const LOADED_IMAGE: Guid = Guid {
     a: 0x5b1b31a1, b: 0x9562, c: 0x11d2,
     d: [0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
 };
+#[cfg(k03_smp_workload_media)]
+const SIMPLE_FILE_SYSTEM: Guid = Guid {
+    a: 0x964e5b22, b: 0x6459, c: 0x11d2,
+    d: [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
+};
 const GOP: Guid = Guid {
     a: 0x9042a9de, b: 0x23dc, c: 0x4a38,
     d: [0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a],
@@ -174,6 +179,66 @@ struct LoadedImage {
     unload: usize,
 }
 
+// UEFI 2.11, Protocols – Media Access. Only these ABI prefixes are used.
+#[cfg(k03_smp_workload_media)]
+#[repr(C)]
+struct SimpleFileSystem {
+    revision: u64,
+    open_volume: unsafe extern "efiapi" fn(*mut Self, *mut *mut FileProtocol) -> Status,
+}
+
+#[cfg(k03_smp_workload_media)]
+#[repr(C)]
+struct FileProtocol {
+    revision: u64,
+    open: unsafe extern "efiapi" fn(*mut Self, *mut *mut Self, *const u16, u64, u64) -> Status,
+    close: unsafe extern "efiapi" fn(*mut Self) -> Status,
+    delete: usize,
+    read: unsafe extern "efiapi" fn(*mut Self, *mut usize, *mut c_void) -> Status,
+}
+
+#[cfg(k03_smp_workload)]
+pub(crate) fn valid_workload_selector([scenario, quantum]: [u8; 2]) -> bool {
+    scenario <= 3 && matches!(quantum, 4 | 16)
+}
+
+#[cfg(k03_smp_workload_media)]
+unsafe fn read_workload_selector(boot: &BootServices, device: Handle) -> Result<[u8; 2], &'static str> {
+    const PATH: &[u8] = b"\\EFI\\BOOT\\TESSRYN.CFG\0";
+    const FILE_MODE_READ: u64 = 1;
+    if device.is_null() { return Err("workload-media-filesystem"); }
+    let mut filesystem: *mut c_void = ptr::null_mut();
+    // SAFETY: query the loaded image's device at TPL_APPLICATION, before ExitBootServices.
+    let status = unsafe { (boot.handle_protocol)(device, &SIMPLE_FILE_SYSTEM, &mut filesystem) };
+    if status != 0 || filesystem.is_null() { return Err("workload-media-filesystem"); }
+    let filesystem = filesystem.cast::<SimpleFileSystem>();
+    let mut root: *mut FileProtocol = ptr::null_mut();
+    let status = unsafe { ((*filesystem).open_volume)(filesystem, &mut root) };
+    if status != 0 || root.is_null() { return Err("workload-media-volume"); }
+
+    let path: [u16; PATH.len()] = core::array::from_fn(|index| u16::from(PATH[index]));
+    let mut file: *mut FileProtocol = ptr::null_mut();
+    let status = unsafe { ((*root).open)(root, &mut file, path.as_ptr(), FILE_MODE_READ, 0) };
+    if status != 0 || file.is_null() {
+        let _ = unsafe { ((*root).close)(root) };
+        return Err("workload-media-open");
+    }
+
+    // A regular-file read returns the requested bytes or stops at EOF. The
+    // third byte distinguishes overlong files without sizing or allocating.
+    let mut bytes = [0u8; 3];
+    let mut length = bytes.len();
+    let status = unsafe { ((*file).read)(file, &mut length, bytes.as_mut_ptr().cast()) };
+    let file_close = unsafe { ((*file).close)(file) };
+    let root_close = unsafe { ((*root).close)(root) };
+    if status != 0 { return Err("workload-media-read"); }
+    if file_close != 0 || root_close != 0 { return Err("workload-media-close"); }
+    if length != 2 { return Err("workload-media-size"); }
+    let selector = [bytes[0], bytes[1]];
+    if !valid_workload_selector(selector) { return Err("workload-media-selector"); }
+    Ok(selector)
+}
+
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct Descriptor {
@@ -201,9 +266,18 @@ const _: () = {
     assert!(offset_of!(BootServices, set_watchdog) == 256);
     assert!(offset_of!(BootServices, locate_protocol) == 320);
     assert!(offset_of!(RuntimeServices, reset_system) == 104);
+    assert!(offset_of!(LoadedImage, device) == 24);
     assert!(offset_of!(LoadedImage, base) == 64);
     assert!(offset_of!(LoadedImage, size) == 72);
     assert!(size_of::<Descriptor>() == 40);
+};
+
+#[cfg(k03_smp_workload_media)]
+const _: () = {
+    assert!(offset_of!(SimpleFileSystem, open_volume) == 8);
+    assert!(offset_of!(FileProtocol, open) == 8);
+    assert!(offset_of!(FileProtocol, close) == 16);
+    assert!(offset_of!(FileProtocol, read) == 32);
 };
 
 pub use crate::paging::Range;
@@ -230,6 +304,8 @@ pub struct Handoff {
     pub scratch: u64,
     #[cfg(k03_smp)]
     pub smp: SmpHandoff,
+    #[cfg(k03_smp_workload_media)]
+    pub workload_selector: [u8; 2],
 }
 
 #[cfg(k03_smp)]
@@ -506,6 +582,9 @@ pub unsafe fn leave_firmware(image: Handle, system: *const SystemTable) -> Resul
     if status != 0 || loaded.is_null() { fail("loaded-image-protocol"); }
     let loaded = unsafe { &*loaded.cast::<LoadedImage>() };
     let image_range = Range::new(loaded.base, loaded.size);
+    #[cfg(k03_smp_workload_media)]
+    let workload_selector = unsafe { read_workload_selector(boot, loaded.device) }
+        .unwrap_or_else(|reason| fail(reason));
     let stack = if cfg!(k01_high_handoff) && cfg!(k01_emulator) {
         unsafe { allocate_high(boot, STACK_PAGES, physical_bits) }
     } else { unsafe { allocate(boot, STACK_PAGES) } };
@@ -527,6 +606,8 @@ pub unsafe fn leave_firmware(image: Handle, system: *const SystemTable) -> Resul
         framebuffer, high_scratch, reset, physical_bits, cr3: 0, free_pages: 0, scratch: 0,
         #[cfg(k03_smp)]
         smp,
+        #[cfg(k03_smp_workload_media)]
+        workload_selector,
     };
     // A failed exit may partially shut down firmware: only GetMemoryMap and
     // ExitBootServices are used on retries, without allocations or protocols.
