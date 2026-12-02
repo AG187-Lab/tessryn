@@ -95,6 +95,10 @@ python3 tools/k03_workload_media_probe.py --out build/k03-workload-media-proof -
 python3 tools/k03_workload_media_probe.py --verify build/k03-workload-media-proof
 ```
 
+The `K03 UEFI workload media selector` CI job runs the eight optical controls
+on Linux with the pinned compiler and firmware. It exports the checked source,
+registration, image, media and trace hashes after read-only replay.
+
 On a physical machine, record the exact board, CPU and UEFI configuration.
 Verify an out-of-band reset into known-good media and rehearse capture from
 firmware boot through the workload's terminal record, including any serial
