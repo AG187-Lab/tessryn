@@ -45,6 +45,10 @@ revocation after activity, page reuse, interrupt remapping, namespace I/O,
 persistence and physical or cloud qualification remain open. No performance
 samples are collected.
 
+The separate [mapping revocation experiment](io02-nvme-dma-revocation.md)
+uses two commands in one guest and directly captures the mapping before and
+after removal. Its retained-mapping control checks the second command separately.
+
 ## Reproduce offline
 
 Use a clean checkout with the [pinned compiler, emulator, firmware and Rust host libraries](io01-pci-discovery.md#reproduce-offline).

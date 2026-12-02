@@ -28,11 +28,16 @@ const CONTEXT_ACTUAL_GLOBAL: u64 = 1 << 59;
 const IOTLB_GLOBAL: u64 = 1 << 60;
 const IOTLB_ACTUAL_MASK: u64 = 3 << 57;
 const IOTLB_ACTUAL_GLOBAL: u64 = 1 << 57;
+#[cfg(any(io02_nvme_dma_revoke, test))]
+const IOTLB_COMPLETED_GLOBAL: u64 = IOTLB_GLOBAL | IOTLB_ACTUAL_GLOBAL;
 
 // VT-d legacy root and context entries occupy two qwords each. The three
 // second-level paging structures use one qword per entry.
 #[repr(C, align(4096))]
 struct Tables([u64; PAGE_WORDS * TABLE_PAGES]);
+
+#[cfg(all(io02_nvme_dma_test, not(test)))]
+static mut ACTIVE_TABLES: Tables = Tables::empty();
 
 impl Tables {
     const fn empty() -> Self {
@@ -83,6 +88,21 @@ impl Tables {
         // The denied arm keeps the same target but removes device-write access.
         self.0[4 * PAGE_WORDS + 2] = data | if denied { 1 } else { 2 };
         Ok(())
+    }
+
+    #[cfg(any(io02_nvme_dma_revoke, test))]
+    fn dma_geometry_matches(&self, root: u64, asq: u64, acq: u64, payload: u64) -> bool {
+        self.0.iter().enumerate().all(|(index, entry)| *entry == match index {
+            2 => root + PAGE_BYTES | 1,
+            PAGE_WORDS => root + 2 * PAGE_BYTES | 1,
+            513 => 0x101,
+            1024 => root + 3 * PAGE_BYTES | 3,
+            1544 => root + 4 * PAGE_BYTES | 3,
+            2048 => asq | 1,
+            2049 => acq | 2,
+            2050 => payload,
+            _ => 0,
+        })
     }
 }
 
@@ -188,6 +208,53 @@ fn configure(
     Ok(Observation { active: true, root, gsts })
 }
 
+#[cfg(any(io02_nvme_dma_revoke, test))]
+fn update_payload(
+    registers: &mut impl Registers,
+    tables: &mut Tables,
+    root: u64,
+    asq: u64,
+    acq: u64,
+    data: u64,
+    revoked: bool,
+    image: core::ops::Range<u64>,
+) -> Result<u64, &'static str> {
+    let table_end = owned_end(root, TABLE_PAGES as u64 * PAGE_BYTES, &image)?;
+    for page in [asq, acq, data] {
+        let end = owned_end(page, PAGE_BYTES, &image)?;
+        if page < table_end && root < end { return Err("vtd-update-page-alias"); }
+    }
+    if asq == acq || data == asq || data == acq {
+        return Err("vtd-update-page-alias");
+    }
+    if !tables.dma_geometry_matches(root, asq, acq, data | 2)
+        || registers.read64(RTADDR) != root || registers.read32(GSTS) != READY
+        || registers.read32(FSTS) != 0 || registers.read32(FECTL) != 1 << 31
+        || registers.read64(CCMD) & INV != 0 || registers.read64(IOTLB) & INV != 0
+    {
+        return Err("vtd-update-initial-state");
+    }
+    let payload = if revoked { 0 } else { data | 2 };
+    // SAFETY: the caller has stopped BME after completion. Change only the
+    // payload leaf; root, context, queue mappings and all pages stay live.
+    unsafe { core::ptr::addr_of_mut!(tables.0[4 * PAGE_WORDS + 2]).write_volatile(payload) };
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    registers.write64(IOTLB, INV | IOTLB_GLOBAL);
+    wait_for(|| registers.read64(IOTLB) & INV == 0, "vtd-update-invalidate-timeout")?;
+    let iotlb = registers.read64(IOTLB);
+    if iotlb != IOTLB_COMPLETED_GLOBAL {
+        return Err("vtd-update-invalidate-result");
+    }
+    if !tables.dma_geometry_matches(root, asq, acq, payload)
+        || registers.read64(RTADDR) != root || registers.read32(GSTS) != READY
+        || registers.read32(FSTS) != 0 || registers.read32(FECTL) != 1 << 31
+    {
+        return Err("vtd-update-final-state");
+    }
+    // Even on failure no leaf is restored, and no table/page is released.
+    Ok(iotlb)
+}
+
 #[cfg(not(test))]
 struct Mmio(usize);
 
@@ -244,12 +311,11 @@ pub fn activate_dma_test(
     data: u64,
     denied: bool,
 ) -> Result<u64, &'static str> {
-    static mut TABLES: Tables = Tables::empty();
     let base = handoff.vtd_base.filter(|base| *base == BASE).ok_or("vtd-mmio-profile")?;
     // SAFETY: the sole BSP owns this admitted remapper page and its live CR3.
     unsafe { crate::cpu::prepare_vtd_mmio(handoff, base) }?;
     let result = configure(&mut Mmio(base as usize), || {
-        let tables = core::ptr::addr_of_mut!(TABLES);
+        let tables = core::ptr::addr_of_mut!(ACTIVE_TABLES);
         let root = tables.addr() as u64;
         // SAFETY: this image invokes the probe once, before enabling BME.
         unsafe { &mut *tables }.build_dma_test(
@@ -265,6 +331,30 @@ pub fn activate_dma_test(
         result.root, result.gsts,
     ));
     Ok(result.root)
+}
+
+/// Update the single payload leaf of this image's already active test domain.
+///
+/// SAFETY: the sole BSP must have observed the first command's completion,
+/// cleared the admitted endpoint's BME bit and verified its readback. It must
+/// retain all pages and keep BME off if any validation or invalidation fails.
+#[cfg(all(io02_nvme_dma_revoke, not(test)))]
+pub unsafe fn update_dma_test_payload(
+    handoff: &crate::uefi::Handoff,
+    root: u64,
+    asq: u64,
+    acq: u64,
+    data: u64,
+    revoked: bool,
+) -> Result<u64, &'static str> {
+    let tables = core::ptr::addr_of_mut!(ACTIVE_TABLES);
+    if root != tables.addr() as u64 || handoff.vtd_base != Some(BASE) {
+        return Err("vtd-update-domain-ownership");
+    }
+    // SAFETY: this one-shot BSP experiment owns this exact static; no Rust
+    // reference survives activation, and the device has no mapping to it.
+    update_payload(&mut Mmio(BASE as usize), unsafe { &mut *tables }, root, asq, acq,
+                   data, revoked, handoff.image.start..handoff.image.end)
 }
 
 #[cfg(test)]
@@ -343,6 +433,7 @@ mod tests {
         fault: u32,
         context: u64,
         iotlb: u64,
+        iotlb_result: Option<u64>,
         writes: Vec<(usize, u64)>,
         stall: Option<usize>,
     }
@@ -386,7 +477,8 @@ mod tests {
                 RTADDR if self.stall == Some(RTADDR) => (),
                 RTADDR => self.root = value,
                 CCMD => self.context = if self.stall == Some(CCMD) { value } else { CONTEXT_ACTUAL_GLOBAL },
-                IOTLB => self.iotlb = if self.stall == Some(IOTLB) { value } else { IOTLB_ACTUAL_GLOBAL },
+                IOTLB => self.iotlb = if self.stall == Some(IOTLB) { value }
+                    else { self.iotlb_result.unwrap_or(IOTLB_COMPLETED_GLOBAL) },
                 _ => panic!("unexpected qword write"),
             }
         }
@@ -442,6 +534,84 @@ mod tests {
             let mut registers = Fake { sagaw: 2, stall: Some(offset), ..Fake::default() };
             assert_eq!(configure(&mut registers, || Ok(ROOT)), Err(error));
             assert_eq!(registers.writes.len(), writes);
+        }
+    }
+
+    fn active_dma() -> (Fake, Tables) {
+        let registers = Fake { sagaw: 2, root: ROOT, gsts: READY,
+                               context: CONTEXT_ACTUAL_GLOBAL,
+                               iotlb: IOTLB_COMPLETED_GLOBAL, ..Fake::default() };
+        let mut tables = Tables::empty();
+        tables.build_dma_test(ROOT, ASQ, ACQ, ACQ + PAGE_BYTES, false,
+                              0x100_000..0x200_000).unwrap();
+        (registers, tables)
+    }
+
+    #[test]
+    fn payload_update_changes_only_its_leaf_and_acknowledges_global_invalidation() {
+        for revoked in [false, true] {
+            let (mut registers, mut tables) = active_dma();
+            let before = tables.0;
+            assert_eq!(update_payload(&mut registers, &mut tables, ROOT, ASQ, ACQ,
+                       ACQ + PAGE_BYTES, revoked, 0x100_000..0x200_000),
+                       Ok(IOTLB_COMPLETED_GLOBAL));
+            assert_eq!(registers.writes, [(IOTLB, INV | IOTLB_GLOBAL)]);
+            for (index, (old, new)) in before.into_iter().zip(tables.0).enumerate() {
+                if revoked && index == 4 * PAGE_WORDS + 2 { assert_eq!(new, 0); }
+                else { assert_eq!(new, old); }
+            }
+            assert_eq!(registers.root, ROOT);
+            assert_eq!(registers.gsts, READY);
+        }
+    }
+
+    #[test]
+    fn invalidation_timeout_keeps_revoked_leaf_and_every_queue_mapping_reserved() {
+        let (mut registers, mut tables) = active_dma();
+        registers.stall = Some(IOTLB);
+        assert_eq!(update_payload(&mut registers, &mut tables, ROOT, ASQ, ACQ,
+                   ACQ + PAGE_BYTES, true, 0x100_000..0x200_000),
+                   Err("vtd-update-invalidate-timeout"));
+        assert!(tables.dma_geometry_matches(ROOT, ASQ, ACQ, 0));
+        assert_eq!(registers.root, ROOT);
+        assert_eq!(registers.gsts, READY);
+        assert_eq!(registers.writes, [(IOTLB, INV | IOTLB_GLOBAL)]);
+    }
+
+    #[test]
+    fn invalidation_requires_the_exact_pinned_global_completion_readback() {
+        for result in [0, IOTLB_ACTUAL_GLOBAL, IOTLB_GLOBAL | (2 << 57),
+                       IOTLB_COMPLETED_GLOBAL | 1] {
+            let (mut registers, mut tables) = active_dma();
+            registers.iotlb_result = Some(result);
+            assert_eq!(update_payload(&mut registers, &mut tables, ROOT, ASQ, ACQ,
+                       ACQ + PAGE_BYTES, true, 0x100_000..0x200_000),
+                       Err("vtd-update-invalidate-result"));
+            assert!(tables.dma_geometry_matches(ROOT, ASQ, ACQ, 0));
+            assert_eq!(registers.root, ROOT);
+            assert_eq!(registers.gsts, READY);
+        }
+    }
+
+    #[test]
+    fn changed_geometry_or_live_state_refuses_before_mutating_the_mapping() {
+        for corrupt in 0..6 {
+            let (mut registers, mut tables) = active_dma();
+            match corrupt {
+                0 => tables.0[2048] ^= 2,
+                1 => tables.0[20] = 1,
+                2 => tables.0[2050] &= !2,
+                3 => registers.root += PAGE_BYTES,
+                4 => registers.gsts &= !TE,
+                5 => registers.fault = 2,
+                _ => unreachable!(),
+            }
+            let before = tables.0;
+            assert_eq!(update_payload(&mut registers, &mut tables, ROOT, ASQ, ACQ,
+                       ACQ + PAGE_BYTES, true, 0x100_000..0x200_000),
+                       Err("vtd-update-initial-state"));
+            assert_eq!(tables.0, before);
+            assert!(registers.writes.is_empty());
         }
     }
 }
