@@ -247,6 +247,26 @@ pub unsafe fn prepare_nvme_mmio(handoff: &crate::uefi::Handoff, bar: u64) -> Res
     Ok(())
 }
 
+/// Admit only the second BAR page for the two fixed admin doorbells.
+///
+/// The caller has admitted the exact endpoint and full BAR aperture using
+/// prepare_nvme_mmio and remains the sole BSP with interrupts masked.
+#[cfg(io02_nvme_dma_test)]
+pub unsafe fn prepare_nvme_doorbell(handoff: &crate::uefi::Handoff, bar: u64) -> Result<(), &'static str> {
+    crate::paging::nvme_aperture(bar, handoff.physical_bits).map_err(|error| error.label())?;
+    if !mmio_cpu_features() { return Err("nvme-doorbell-cpu-features"); }
+    let (cr0, cr3) = unsafe { mmio_cpu_owner(handoff) }.ok_or("nvme-doorbell-cpu-ownership")?;
+    if cr0 & WP == 0 || unsafe { read_msr(EFER) } & NXE == 0 || unsafe { read_msr(0x277) } >> 24 & 0xff != 0 {
+        return Err("nvme-doorbell-cpu-protection");
+    }
+    // SAFETY: the admitted root is image-owned and private to this BSP.
+    let tables = unsafe { &mut *ptr::addr_of_mut!(TABLES) };
+    if tables.root() != cr3 { return Err("nvme-doorbell-root"); }
+    tables.set_nvme_doorbell_page(bar).map_err(|error| error.label())?;
+    unsafe { asm!("wbinvd", "mov cr3, {}", in(reg) cr3, options(nostack, preserves_flags)); }
+    Ok(())
+}
+
 /// Admit the pinned VT-d register page after the NVMe page established
 /// NXE, CR0.WP and PAT[3]=UC. The caller remains the sole masked BSP.
 #[cfg(io02_nvme_dma_isolation)]

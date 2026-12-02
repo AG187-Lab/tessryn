@@ -37,6 +37,9 @@ Tessryn submits no commands and initiates no device DMA during these probes.
 Actual allowed and denied DMA, revocation after device activity, interrupt
 remapping, namespace I/O, and physical or cloud qualification remain open.
 No performance samples are collected.
+The separate [allowed and denied DMA experiment](io02-nvme-dma-test.md)
+submits one controller Identify command through the remapper and checks both
+the transferred bytes and a protected-page fault.
 
 ## Reproduce offline
 

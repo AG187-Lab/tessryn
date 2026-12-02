@@ -5,6 +5,9 @@ use super::{Bdf, Function, Register};
 #[cfg(io02_nvme_admin_queues)]
 #[path = "io02_nvme_admin.rs"]
 mod admin;
+#[cfg(io02_nvme_dma_test)]
+#[path = "io02_nvme_dma_test.rs"]
+mod dma_test;
 
 const CONTROLLER: Bdf = Bdf {
     bus: 1,
@@ -108,12 +111,19 @@ pub(super) fn run(handoff: &crate::uefi::Handoff, functions: &[Function]) {
                     print(format_args!(
                         "TESSRYN_IO02_NVME_ADMIN bdf=01:00.0 asq={asq:#018x} acq={acq:#018x} aqa=0x00010001 cc_ready=0x00460001 csts_ready=0x00000001 cc_final=0x00000000 csts_final=0x00000000 bme=0 doorbells=0 firmware={firmware}\n"
                     ));
-                    #[cfg(io02_nvme_dma_isolation)]
+                    #[cfg(all(io02_nvme_dma_isolation, not(io02_nvme_dma_test)))]
                     {
                         if !vtd_bus_master_off() { vtd_fail("nvme-bus-master-before-vtd"); }
                         let result = crate::io02_vtd::run(handoff, asq, acq);
                         if !vtd_bus_master_off() { vtd_fail("nvme-bus-master-after-vtd"); }
                         if let Err(reason) = result { vtd_fail(reason); }
+                    }
+                    #[cfg(io02_nvme_dma_test)]
+                    {
+                        if !vtd_bus_master_off() { dma_test_fail("nvme-bus-master-before-test"); }
+                        let result = dma_test::run(handoff, bar, asq, acq);
+                        if !vtd_bus_master_off() { dma_test_fail("nvme-bus-master-after-test"); }
+                        if let Err(reason) = result { dma_test_fail(reason); }
                     }
                 }
                 Err(reason) => {
@@ -158,6 +168,12 @@ fn vtd_bus_master_off() -> bool {
 #[cfg(all(io02_nvme_dma_isolation, not(test)))]
 fn vtd_fail(reason: &'static str) -> ! {
     crate::diagnostics::print(format_args!("TESSRYN_IO02_VTD_FAIL reason={reason}\n"));
+    crate::diagnostics::halt()
+}
+
+#[cfg(all(io02_nvme_dma_test, not(test)))]
+fn dma_test_fail(reason: &'static str) -> ! {
+    crate::diagnostics::print(format_args!("TESSRYN_IO02_DMA_TEST_FAIL reason={reason}\n"));
     crate::diagnostics::halt()
 }
 

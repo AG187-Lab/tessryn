@@ -36,6 +36,7 @@ These documents record research, architectural decisions, implementation gates a
 | [IO02 NVMe register probe](io02-nvme-registers.md) | Read-only QEMU controller registers and same-guest QMP reference |
 | [IO02 NVMe admin queues](io02-nvme-admin-queues.md) | QEMU admin queue setup and teardown with bus mastering disabled |
 | [IO01/IO02 NVMe VT-d setup](io02-nvme-vtd.md) | QEMU requester-domain activation and translation-capability refusal |
+| [NVMe allowed and denied DMA](io02-nvme-dma-test.md) | One controller Identify transfer with a writable or protected response page |
 | [Evaluation evidence](evaluation-evidence.md) | Schemas, preregistration, holdouts and measurement rules |
 | [Research](research.md) | Dated primary sources, applicability and open questions |
 | [Review findings](review.md) | Adversarial findings and their resolutions |
