@@ -1,4 +1,4 @@
-//! One legacy VT-d domain in the pinned q35 profile. No device DMA is issued.
+//! One legacy VT-d domain in the pinned q35 profile.
 
 const BASE: u64 = 0xfed9_0000;
 const PAGE_BYTES: u64 = 4096;
@@ -61,6 +61,27 @@ impl Tables {
         self.0[3 * PAGE_WORDS + 8] = (root + 4 * PAGE_BYTES) | 3;
         self.0[4 * PAGE_WORDS] = asq | 1; // IOVA 0x01000000, device read only.
         self.0[4 * PAGE_WORDS + 1] = acq | 2; // IOVA 0x01001000, device write only.
+        Ok(())
+    }
+
+    #[cfg(any(io02_nvme_dma_test, test))]
+    fn build_dma_test(
+        &mut self,
+        root: u64,
+        asq: u64,
+        acq: u64,
+        data: u64,
+        denied: bool,
+        image: core::ops::Range<u64>,
+    ) -> Result<(), &'static str> {
+        let data_end = owned_end(data, PAGE_BYTES, &image)?;
+        let table_end = owned_end(root, TABLE_PAGES as u64 * PAGE_BYTES, &image)?;
+        if data == asq || data == acq || (data < table_end && root < data_end) {
+            return Err("vtd-data-page-alias");
+        }
+        self.build(root, asq, acq, image)?;
+        // The denied arm keeps the same target but removes device-write access.
+        self.0[4 * PAGE_WORDS + 2] = data | if denied { 1 } else { 2 };
         Ok(())
     }
 }
@@ -193,7 +214,7 @@ impl Registers for Mmio {
     }
 }
 
-#[cfg(not(test))]
+#[cfg(all(not(test), not(io02_nvme_dma_test)))]
 pub fn run(handoff: &crate::uefi::Handoff, asq: u64, acq: u64) -> Result<(), &'static str> {
     static mut TABLES: Tables = Tables::empty();
     let base = handoff.vtd_base.filter(|base| *base == BASE).ok_or("vtd-mmio-profile")?;
@@ -213,6 +234,37 @@ pub fn run(handoff: &crate::uefi::Handoff, asq: u64, acq: u64) -> Result<(), &'s
         "TESSRYN_IO02_VTD status={status} base={base:#010x} sid=0x0100 root={root:#018x} gsts={gsts:#010x} bme=0\n"
     ));
     Ok(())
+}
+
+#[cfg(all(io02_nvme_dma_test, not(test)))]
+pub fn activate_dma_test(
+    handoff: &crate::uefi::Handoff,
+    asq: u64,
+    acq: u64,
+    data: u64,
+    denied: bool,
+) -> Result<u64, &'static str> {
+    static mut TABLES: Tables = Tables::empty();
+    let base = handoff.vtd_base.filter(|base| *base == BASE).ok_or("vtd-mmio-profile")?;
+    // SAFETY: the sole BSP owns this admitted remapper page and its live CR3.
+    unsafe { crate::cpu::prepare_vtd_mmio(handoff, base) }?;
+    let result = configure(&mut Mmio(base as usize), || {
+        let tables = core::ptr::addr_of_mut!(TABLES);
+        let root = tables.addr() as u64;
+        // SAFETY: this image invokes the probe once, before enabling BME.
+        unsafe { &mut *tables }.build_dma_test(
+            root, asq, acq, data, denied, handoff.image.start..handoff.image.end,
+        )?;
+        Ok(root)
+    })?;
+    if !result.active {
+        return Err("dma-vtd-translation-unavailable");
+    }
+    crate::diagnostics::print(format_args!(
+        "TESSRYN_IO02_VTD status=ready base={base:#010x} sid=0x0100 root={:#018x} gsts={:#010x} bme=0\n",
+        result.root, result.gsts,
+    ));
+    Ok(result.root)
 }
 
 #[cfg(test)]
@@ -241,6 +293,25 @@ mod tests {
             (2048, 0x130_001),
             (2049, 0x131_002),
         ]);
+    }
+
+    #[test]
+    fn dma_target_adds_only_the_case_specific_leaf_and_refuses_aliases() {
+        const DATA: u64 = ACQ + PAGE_BYTES;
+        for denied in [false, true] {
+            let mut tables = Tables::empty();
+            tables.build_dma_test(ROOT, ASQ, ACQ, DATA, denied, 0x100_000..0x200_000).unwrap();
+            assert_eq!(tables.0[4 * PAGE_WORDS + 2], DATA | if denied { 1 } else { 2 });
+            tables.0[4 * PAGE_WORDS + 2] = 0;
+            let mut reference = Tables::empty();
+            reference.build(ROOT, ASQ, ACQ, 0x100_000..0x200_000).unwrap();
+            assert_eq!(tables.0, reference.0);
+        }
+        for data in [ROOT, ROOT + 4 * PAGE_BYTES, ASQ, ACQ, DATA + 1, 0x200_000] {
+            let mut tables = Tables::empty();
+            assert!(tables.build_dma_test(ROOT, ASQ, ACQ, data, false, 0x100_000..0x200_000).is_err());
+            assert!(tables.0.iter().all(|entry| *entry == 0));
+        }
     }
 
     #[test]

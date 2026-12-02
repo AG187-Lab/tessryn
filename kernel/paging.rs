@@ -186,6 +186,28 @@ impl Tables {
         self.demote_register_page(address, NVME_PAGE_FLAGS)
     }
 
+    /// Retype only the doorbell page after the first BAR page was admitted.
+    /// Its existing 4 KiB identity mapping is replaced without a new alias.
+    #[cfg(io02_nvme_dma_test)]
+    pub fn set_nvme_doorbell_page(&mut self, bar: u64) -> Result<(), Error> {
+        nvme_aperture(bar, self.physical_bits)?;
+        let pdpt = self.link_index(self.pages[0].0[((bar >> 39) & 511) as usize])?;
+        let directory = self.link_index(self.pages[pdpt].0[((bar >> 30) & 511) as usize])?;
+        let table = self.link_index(self.pages[directory].0[((bar >> 21) & 511) as usize])?;
+        let first_slot = ((bar >> 12) & 511) as usize;
+        let hardware_bits = (1 << 5) | (1 << 6);
+        if self.pages[table].0[first_slot] & !hardware_bits != bar | NVME_PAGE_FLAGS {
+            return Err(Error::TableLink);
+        }
+        let address = bar + 4096;
+        let previous = self.pages[table].0[first_slot + 1];
+        if previous & !hardware_bits != address | 3 {
+            return Err(Error::TableLink);
+        }
+        self.pages[table].0[first_slot + 1] = address | 0x8000_0000_0000_001b | (previous & hardware_bits);
+        Ok(())
+    }
+
     /// The pinned QEMU remapping unit gets exactly one UC, NX supervisor page.
     #[cfg(io02_nvme_dma_isolation)]
     pub fn set_vtd_register_page(&mut self, address: u64) -> Result<(), Error> {
@@ -305,6 +327,55 @@ mod nvme_tests {
         assert_eq!(tables.translation(NVME_MMIO_BASE), Some(NVME_MMIO_BASE));
         tables.used = TABLE_CAPACITY;
         assert_eq!(tables.set_nvme_register_page(NVME_MMIO_BASE), Err(Error::TableBudget));
+    }
+
+    #[cfg(io02_nvme_dma_test)]
+    #[test]
+    fn doorbell_retypes_only_the_second_page_in_the_existing_table() {
+        let mut tables = Tables::empty();
+        tables.reset(48, 0x20_0000).unwrap();
+        tables.map_range(Range { start: 0, end: LOW_LIMIT }).unwrap();
+        tables.set_nvme_register_page(NVME_MMIO_BASE).unwrap();
+        let pdpt = tables.link_index(tables.pages[0].0[0]).unwrap();
+        let directory = tables.link_index(tables.pages[pdpt].0[(NVME_MMIO_BASE >> 30) as usize]).unwrap();
+        let slot = ((NVME_MMIO_BASE >> 21) & 511) as usize;
+        let table = tables.link_index(tables.pages[directory].0[slot]).unwrap();
+        tables.pages[table].0[1] |= 0x60;
+        let before = tables.pages[table].0;
+        let counts = (tables.table_count(), tables.leaf_count());
+        tables.set_nvme_doorbell_page(NVME_MMIO_BASE).unwrap();
+        assert_eq!((tables.table_count(), tables.leaf_count()), counts);
+        for (index, previous) in before.into_iter().enumerate() {
+            let address = NVME_MMIO_BASE + index as u64 * 4096;
+            let expected = if index == 1 { address | 0x8000_0000_0000_007b } else { previous };
+            assert_eq!(tables.pages[table].0[index], expected);
+            assert_eq!(tables.translation(address + 4095), Some(address + 4095));
+        }
+        assert_eq!(tables.set_nvme_doorbell_page(NVME_MMIO_BASE), Err(Error::TableLink));
+    }
+
+    #[cfg(io02_nvme_dma_test)]
+    #[test]
+    fn doorbell_refuses_missing_admission_and_corrupt_entries() {
+        let mut tables = Tables::empty();
+        tables.reset(48, 0x20_0000).unwrap();
+        assert_eq!(tables.set_nvme_doorbell_page(NVME_MMIO_BASE), Err(Error::TableLink));
+        tables.map_range(Range { start: 0, end: LOW_LIMIT }).unwrap();
+        assert_eq!(tables.set_nvme_doorbell_page(NVME_MMIO_BASE), Err(Error::TableLink));
+        tables.set_nvme_register_page(NVME_MMIO_BASE).unwrap();
+        assert_eq!(tables.set_nvme_doorbell_page(NVME_MMIO_BASE + 4096), Err(Error::NvmeAperture));
+        let pdpt = tables.link_index(tables.pages[0].0[0]).unwrap();
+        let directory = tables.link_index(tables.pages[pdpt].0[(NVME_MMIO_BASE >> 30) as usize]).unwrap();
+        let table = tables.link_index(tables.pages[directory].0[((NVME_MMIO_BASE >> 21) & 511) as usize]).unwrap();
+        let admitted = tables.pages[table].0[0];
+        tables.pages[table].0[0] &= !(1 << 63);
+        assert_eq!(tables.set_nvme_doorbell_page(NVME_MMIO_BASE), Err(Error::TableLink));
+        assert_eq!(tables.pages[table].0[1], (NVME_MMIO_BASE + 4096) | 3);
+        tables.pages[table].0[0] = admitted;
+        tables.pages[table].0[1] |= 1 << 2; // An unreviewed user mapping.
+        let before = tables.pages[table].0;
+        assert_eq!(tables.set_nvme_doorbell_page(NVME_MMIO_BASE), Err(Error::TableLink));
+        assert_eq!(tables.pages[table].0, before);
     }
 
     #[cfg(io02_nvme_dma_isolation)]
