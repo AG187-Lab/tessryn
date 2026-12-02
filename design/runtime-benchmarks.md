@@ -77,6 +77,14 @@ publishes them only after the original AP stop is acknowledged and stable.
 
 ## Clock, statistics and evidence
 
+On CI failure, `tools/summarize_runtime_failure.py` publishes the registered
+stage label, bounded process status and exit code, and retained log sizes and
+SHA-256 digests for both timer repeats. Missing or malformed inputs have an
+explicit unavailable status. The artifact preserves the failed outcome and
+keeps the raw diagnostics private. Its metadata can distinguish a guest exit
+from an outer timeout and match a known trace digest when those records exist.
+The fixed metadata alone cannot identify a failed trace invariant.
+
 The profiles use the checked QEMU q35 HPET period of 10,000,000 femtoseconds. Raw
 HPET ticks remain primary; multiplication by 10 yields emulator virtual
 nanoseconds. That conversion supplies neither a physical oscillator calibration
