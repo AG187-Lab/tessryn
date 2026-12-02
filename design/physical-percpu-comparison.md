@@ -126,6 +126,41 @@ require a fresh registration. At the end, detach trial media, restore the
 known-good boot route and record a fresh recovery boot and the cleanup
 disposition.
 
+## Campaign media preparation
+
+The campaign media tool prepares an offline bundle from a reviewed QEMU UEFI
+selector probe packet. Obtain the expected SHA-256 of that packet's original
+registration from the independent review record and set
+`PROBE_REGISTRATION_SHA256` to that value. Supply the same external digest
+when creating and verifying the bundle.
+
+```sh
+python3 tools/percpu_workload_media.py \
+  --probe build/k03-workload-media-proof \
+  --registration-sha256 "$PROBE_REGISTRATION_SHA256" \
+  --out build/physical-percpu/media
+python3 tools/percpu_workload_media.py \
+  --verify build/physical-percpu/media \
+  --registration-sha256 "$PROBE_REGISTRATION_SHA256"
+```
+
+Use a fresh output directory. The bundle preserves `probe-registration.json`
+and the probe's EFI executable. It constructs exactly seven ISO selections
+through `k01_media`, covering directed 4 and steady, burst and overload at
+both 4 and 16. Every ISO contains the same EFI bytes and its selected two-byte
+configuration. `manifest.json` binds all 13 scheduled boot slots to their
+ISO and selector hashes, including each repeated selection in the ABBA
+order. Verification reads and checks the retained bundle offline.
+
+The external registration digest binds the expected prior packet.
+Recomputing hashes within the bundle checks consistency, while the
+independent review record supplies the expected input identity. The input
+probe uses `k01_emulator`, so the bundle always records
+`physical_qualified: false` and `measurement_authorized: false`.
+Media preparation is complete when the bundle verifies. Physical execution
+still requires the admitted physical build, qualified clock and capture
+path, and the separate lab approval described above.
+
 ## Evidence and decision boundary
 
 Retain per-boot raw traces and receipts with the registration and artifact
