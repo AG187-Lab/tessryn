@@ -31,7 +31,7 @@ def _digest(value):
     return value
 
 
-def _attempt(row, ordinal, parent, bundle_path, registration_sha256, manifest_sha256):
+def _attempt(row, ordinal, parent, bundle, registration_sha256, manifest_sha256):
     require(type(row) is dict and set(row) == {"packet", "receipt_sha256"},
             "invalid campaign attempt fields")
     name = row["packet"]
@@ -43,7 +43,7 @@ def _attempt(row, ordinal, parent, bundle_path, registration_sha256, manifest_sh
     receipt_path = packet / capture.RECEIPT
     before = regular_bytes(receipt_path, MAX_RECEIPT_BYTES)
     require(sha(before) == expected, "campaign receipt differs from its external index")
-    verified = capture.verify(packet, bundle_path, registration_sha256)
+    verified = capture._verify_packet(packet, bundle, registration_sha256)
     after = regular_bytes(receipt_path, MAX_RECEIPT_BYTES)
     require(before == after and sha(after) == expected
             and canonical(strict_json(before)) == canonical(verified),
@@ -96,7 +96,7 @@ def audit_campaign(bundle_path, registration_sha256, index_path):
         require(type(index["attempts"]) is list and len(index["attempts"]) <= MAX_ATTEMPTS,
                 "campaign index must contain zero to 128 attempts")
         attempts = [
-            _attempt(row, ordinal, index_path.parent, bundle_path, registration_sha256, manifest_sha256)
+            _attempt(row, ordinal, index_path.parent, bundle, registration_sha256, manifest_sha256)
             for ordinal, row in enumerate(index["attempts"], 1)
         ]
         require(regular_bytes(index_path, MAX_INDEX_BYTES) == data,

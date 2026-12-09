@@ -107,6 +107,54 @@ class CampaignAuditTests(unittest.TestCase):
         self.assertIs(result["physical_qualified"], False)
         self.assertIs(result["measurement_authorized"], False)
 
+    def test_media_reconstruction_work_does_not_grow_with_packet_count(self):
+        work = []
+        for entries, status in ((self.entries[:1], "review-required"),
+                                (self.entries, "complete")):
+            with self.subTest(packets=len(entries)), \
+                    patch.object(media, "verify", wraps=media.verify) as verified, \
+                    patch.object(media, "media_row", wraps=media.media_row) as rebuilt:
+                result = self.audit(self.index(entries))
+                self.assertEqual(result["status"], status)
+                self.assertEqual(len(result["attempts"]), len(entries))
+                work.append((verified.call_count, rebuilt.call_count))
+        # Both passes really reconstruct every canonical ISO; packet checks must
+        # not repeat that work or replace either pass with a cached manifest.
+        self.assertEqual(work, [(2, 2 * len(self.manifest["media"]))] * 2)
+
+    def test_media_changed_after_packet_verification_is_rejected_by_final_pass(self):
+        # Slot 2 uses steady-4. Changing an unrelated ISO must still invalidate
+        # the entire bundle after a successfully verified receipt.
+        iso = self.bundle / self.manifest["media"]["overload-16"]["iso"]["path"]
+        original = iso.read_bytes()
+        corrupted = original[:-1] + bytes((original[-1] ^ 1,))
+        original_verify = capture._verify_packet
+
+        def corrupt_after_verification(out, bundle, registration_sha256):
+            result = original_verify(out, bundle, registration_sha256)
+            iso.write_bytes(corrupted)
+            return result
+
+        with changed_file(iso, original), \
+                patch.object(media, "verify", wraps=media.verify) as verified, \
+                patch.object(capture, "_verify_packet", side_effect=corrupt_after_verification) as packet:
+            with self.assertRaises(ValueError):
+                self.audit(self.index([self.entries[1]]))
+            self.assertEqual(packet.call_count, 1)
+            self.assertEqual(verified.call_count, 2)
+        self.assertEqual(iso.read_bytes(), original)
+
+    def test_public_capture_verifier_still_rejects_corruption_in_unrelated_media(self):
+        iso = self.bundle / self.manifest["media"]["overload-16"]["iso"]["path"]
+        original = iso.read_bytes()
+        with changed_file(iso, original[:-1] + bytes((original[-1] ^ 1,))), \
+                patch.object(capture, "_verify_packet", wraps=capture._verify_packet) as packet:
+            with self.assertRaises(ValueError):
+                capture.verify(self.root / self.entries[1]["packet"],
+                               self.bundle, self.registration_sha256)
+            packet.assert_not_called()
+        self.assertEqual(iso.read_bytes(), original)
+
     def test_empty_and_incomplete_collections_report_missing_slots(self):
         for omitted in (list(range(1, 14)), [7]):
             entries = [row for slot, row in enumerate(self.entries, 1) if slot not in omitted]
@@ -228,7 +276,7 @@ class CampaignAuditTests(unittest.TestCase):
         receipt_path = packet / "receipt.json"
         original_receipt = receipt_path.read_bytes()
         other_receipt = encoded(self.receipts[2])
-        original_verify = capture.verify
+        original_verify = capture._verify_packet
 
         def swapped_then_restored(out, bundle, registration_sha256):
             with changed_file(receipt_path, other_receipt), \
@@ -243,9 +291,11 @@ class CampaignAuditTests(unittest.TestCase):
         for verify in (swapped_then_restored, changed_after_verification):
             with self.subTest(mutation=verify.__name__), \
                     changed_file(receipt_path, original_receipt), \
-                    patch.object(capture, "verify", side_effect=verify):
+                    patch.object(capture, "_verify_packet", side_effect=verify):
                 with self.assertRaises(ValueError):
                     self.audit()
+        self.assertEqual(receipt_path.read_bytes(), original_receipt)
+        self.assertEqual((packet / "capture.log").read_bytes(), self.raw_captures[1])
 
     def test_cli_distinguishes_complete_review_required_and_malformed_indexes(self):
         command = [sys.executable, "-B", str(ROOT / "tools/percpu_campaign_audit.py"),
