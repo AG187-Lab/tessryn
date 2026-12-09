@@ -249,6 +249,10 @@ boot order. Every declared attempt stays in the report, including failed
 attempts followed by a retry. Changed bytes, a foreign campaign, or a
 malformed index reject the audit.
 
+These checks cover the attempts declared in the index. The auditor cannot
+detect an actual attempt that the operator omitted, establish a complete
+capture history, or prove that a capture came from a fresh boot.
+
 Exit code 0 means that one completed, structurally consistent, distinct
 capture occupies each of the 13 slots in order. Exit code 1 requires review
 of the collection report. Exit code 2 rejects the inputs. Reused bytes are
