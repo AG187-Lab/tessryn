@@ -161,6 +161,63 @@ Media preparation is complete when the bundle verifies. Physical execution
 still requires the admitted physical build, qualified clock and capture
 path, and the separate lab approval described above.
 
+## Offline capture intake
+
+The selected ISO and a retained console transcript need a per-attempt binding.
+Use `tools/percpu_workload_capture.py` to retain the exact raw bytes with the
+campaign slot, selected ISO digest, selector, image, source and workload hashes.
+Obtain the selected ISO digest from the verified manifest and compare it with
+the file actually supplied to the boot route. Keep the independently reviewed
+probe registration digest as the external input anchor.
+
+For example, slot 2 selects `steady-4`. After a QEMU rehearsal capture has
+finished and its raw console file has closed:
+
+```sh
+python3 tools/percpu_workload_capture.py \
+  --media build/physical-percpu/media \
+  --registration-sha256 "$PROBE_REGISTRATION_SHA256" \
+  --slot 2 --selected-iso-sha256 "$SELECTED_ISO_SHA256" \
+  --capture build/rehearsal/steady-4-com1.log \
+  --origin qemu_rehearsal --outcome completed \
+  --out build/physical-percpu/slot-02-attempt-01
+python3 tools/percpu_workload_capture.py \
+  --verify build/physical-percpu/slot-02-attempt-01 \
+  --media build/physical-percpu/media \
+  --registration-sha256 "$PROBE_REGISTRATION_SHA256"
+```
+
+Choose a fresh output directory for every attempt, including repeated ABBA
+selections. Keep all attempts in the operator's registered sequence; this
+single-attempt tool neither enforces campaign order nor authorizes retries.
+Use the actual declared outcome (`completed`, `failed`, `timeout` or `aborted`)
+and retain empty or partial captures for unsuccessful attempts. A declared
+completed transcript must contain one boot entry, the expected workload
+selector and a complete terminal workload marker. A malformed completed
+transcript is retained with rejected observations and a nonzero exit status.
+An incorrectly selected ISO is also retained with its declared digest and a
+rejected media binding. Keep each packet and the `receipt_sha256` printed by
+the command; do not replace it with a later success.
+
+Intake verifies file consistency and transcript structure. It does not replay
+the scheduler, authenticate capture origin, measure physical time or establish
+that a boot was fresh. `fixture`, `qemu_rehearsal` and `physical_operator` are
+explicit operator-supplied origin labels. Every receipt retains
+`capture_authentication: unverified_offline`, `physical_qualified: false` and
+`measurement_authorized: false`. The QEMU selector probe's full workload replay
+remains separate from these structural observations.
+
+No exact physical machine is admitted in the checked-in registration: its
+target, runtime and prerequisites remain unresolved. The retained campaign EFI
+uses `k01_emulator`; the SMP build requires that profile, and generic physical
+deployment grants no UART I/O. Selecting an ISO through firmware KVM therefore
+does not establish a byte-complete COM1 capture route. Before a physical run,
+admit the physical workload port, exact console transport and host recording
+procedure; rehearse capture from before boot through terminal drain, then
+independent reset and known-good recovery. Bind each physical attempt to the
+separately approved execution registration and machine evidence through the
+lab procedure. A `physical_operator` intake label cannot satisfy those gates.
+
 ## Evidence and decision boundary
 
 Retain per-boot raw traces and receipts with the registration and artifact
