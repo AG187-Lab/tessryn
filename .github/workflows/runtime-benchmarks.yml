@@ -18,7 +18,7 @@ jobs:
         with:
           python-version: '3.14.6'
       - name: Check extraction, capture and provenance boundaries
-        run: python3 -m unittest tests.test_runtime_benchmarks tests.test_preemption_benchmark tests.test_contention_benchmarks -v
+        run: python3 -m unittest tests.test_runtime_benchmarks tests.test_preemption_benchmark tests.test_contention_benchmarks tests.test_runtime_failure_metadata -v
       - name: Install existing pinned compiler, host libraries and emulator
         run: |
           sudo apt-get update && sudo apt-get install -y build-essential pkg-config libglib2.0-dev ninja-build
@@ -48,24 +48,13 @@ jobs:
           path: ${{ steps.packet.outputs.paths }}
           if-no-files-found: error
           retention-days: 14
-      - name: Publish only fixed failure metadata
+      - name: Publish bounded failure status and log digests
         if: failure()
-        run: |
-          python3 - <<'PY'
-          import json
-          from pathlib import Path
-          destination = Path('build/runtime-benchmarks/ci-failure.json')
-          destination.parent.mkdir(parents=True, exist_ok=True)
-          with destination.open('x') as output:
-              json.dump({'format': 'tessryn-runtime-ci-failure/v1', 'status': 'failed',
-                         'raw_host_diagnostics': 'private_not_uploaded',
-                         'hardware_qualified': False, 'inference_qualified': False}, output)
-              output.write('\n')
-          PY
+        run: python3 tools/summarize_runtime_failure.py --root build/runtime-benchmarks/run-1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: failure()
         with:
           name: runtime-benchmark-fixed-failure-metadata
-          path: build/runtime-benchmarks/ci-failure.json
+          path: build/runtime-benchmarks/run-1/ci-failure.json
           if-no-files-found: warn
           retention-days: 14
