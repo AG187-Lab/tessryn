@@ -140,10 +140,12 @@ fn require(condition: bool, message: &'static str) {
     if !condition { fail(message); }
 }
 
+#[cfg(not(k03_smp_workload_media))]
 fn fw_select(selector: u16) {
     unsafe { asm!("out dx, ax", in("dx") 0x510u16, in("ax") selector, options(nomem, nostack)); }
 }
 
+#[cfg(not(k03_smp_workload_media))]
 fn fw_read<const N: usize>() -> [u8; N] {
     core::array::from_fn(|_| {
         let byte: u8;
@@ -152,7 +154,8 @@ fn fw_read<const N: usize>() -> [u8; N] {
     })
 }
 
-fn selector() -> (u8, u8) {
+#[cfg(not(k03_smp_workload_media))]
+fn fw_selector() -> [u8; 2] {
     const NAME: &[u8] = b"opt/tessryn/scheduled-arrivals";
     fw_select(0);
     require(fw_read::<4>() == *b"QEMU", "workload-fw-signature");
@@ -171,9 +174,9 @@ fn selector() -> (u8, u8) {
         }
     }
     fw_select(selector.unwrap_or_else(|| fail("workload-fw-missing")));
-    let [scenario, quantum] = fw_read::<2>();
-    require(scenario <= 3 && matches!(quantum, 4 | 16), "workload-fw-selector");
-    (scenario, quantum)
+    let selector = fw_read::<2>();
+    require(crate::uefi::valid_workload_selector(selector), "workload-fw-selector");
+    selector
 }
 
 fn offers(scenario: u8, rows: &mut [Offer; MAX_JOBS]) -> usize {
@@ -266,7 +269,10 @@ fn prepare_space(handoff: &crate::uefi::Handoff, job: usize, row: Offer, code: u
 }
 
 pub(super) fn prepare(handoff: &crate::uefi::Handoff) {
-    let (scenario, quantum) = selector();
+    #[cfg(not(k03_smp_workload_media))]
+    let [scenario, quantum] = fw_selector();
+    #[cfg(k03_smp_workload_media)]
+    let [scenario, quantum] = handoff.workload_selector;
     let mut rows = [EMPTY_OFFER; MAX_JOBS];
     let count = offers(scenario, &mut rows);
     let code = ptr::addr_of!(smp_workload_program_start) as u64;
