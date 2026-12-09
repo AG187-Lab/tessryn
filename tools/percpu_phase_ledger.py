@@ -201,6 +201,7 @@ def build_ledger(summary):
             "entry_to_trap": "includes supervisor entry, user execution and trusted trap capture preparation",
             "policy_application": "admission and cancellation application have no independent begin/end brackets",
             "ready": "admission observer or prior-retirement timestamp, not a separately measured policy-application endpoint",
+            "queue_wait": "can include admission and prior post-retirement observation/reconciliation; not additive with observer intervals",
             "overhead": "no probe overhead subtracted; no isolated event cost or whole-system CPU time inferred",
         },
         "attempt_count": len(rows), "sample_count": sum(row["sample_count"] for row in rows),

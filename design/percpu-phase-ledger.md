@@ -51,6 +51,10 @@ After retirement, report retirement-to-receipt-observation, observation-to-
 reconciliation-start and reconciliation duration separately. They do not extend
 the recorded worker lease charge. BSP and AP work may overlap: adding these
 intervals to worker charge is not a whole-system CPU or wall-time measurement.
+Yielded tasks become ready at their prior retirement timestamp. Their later
+queue-wait interval already includes receipt observation and reconciliation;
+adding those observer intervals again would double-count that elapsed time.
+Admission application also lacks an independent bracket.
 
 The entry sample precedes ownership checks, context preparation, CR3 switching
 and IRET. The trap sample follows assembly register/FP saves and closing-phase
