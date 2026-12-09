@@ -57,9 +57,19 @@ def _fat_directory_entry(name: bytes, attributes: int, cluster: int,
     return bytes(entry)
 
 
-def make_esp(efi: bytes) -> bytes:
-    """Return a 32 MiB FAT16 volume containing EFI/BOOT/BOOTX64.EFI."""
+def make_esp(efi: bytes, *, workload_selector: bytes | None = None) -> bytes:
+    """Return a FAT16 boot volume with an optional EFI/BOOT/TESSRYN.CFG."""
     payload = _payload(efi)
+    file_clusters = (len(payload) + CLUSTER_SIZE - 1) // CLUSTER_SIZE
+    selector_cluster = 4 + file_clusters
+    volume_crc = zlib.crc32(payload)
+    if workload_selector is not None:
+        if type(workload_selector) is not bytes:
+            raise TypeError("workload selector must be bytes")
+        if not 0 < len(workload_selector) <= CLUSTER_SIZE or selector_cluster >= CLUSTER_COUNT + 2:
+            raise ValueError("workload selector must fit in one available FAT cluster")
+        volume_crc = zlib.crc32(workload_selector, volume_crc)
+
     image = bytearray(ESP_SECTORS * SECTOR_SIZE)
     image[:3] = b"\xeb\x3c\x90"
     image[3:11] = b"TESSRYN "
@@ -69,18 +79,19 @@ def make_esp(efi: bytes) -> bytes:
                      0, ESP_SECTORS)
     image[36] = 0x80
     image[38] = 0x29  # Extended boot signature.
-    struct.pack_into("<I", image, 39, zlib.crc32(payload))
+    struct.pack_into("<I", image, 39, volume_crc)
     image[43:54] = b"TESSRYN K01"
     image[54:62] = b"FAT16   "
     image[62:66] = b"\xfa\xf4\xeb\xfd"  # Harmless halt if a legacy BIOS runs it.
     image[510:512] = b"\x55\xaa"
 
-    file_clusters = (len(payload) + CLUSTER_SIZE - 1) // CLUSTER_SIZE
     fat = bytearray(FAT_SECTORS * SECTOR_SIZE)
     struct.pack_into("<4H", fat, 0, 0xFFF8, 0xFFFF, 0xFFFF, 0xFFFF)
     for cluster in range(4, 4 + file_clusters):
         next_cluster = cluster + 1 if cluster < 3 + file_clusters else 0xFFFF
         struct.pack_into("<H", fat, cluster * 2, next_cluster)
+    if workload_selector is not None:
+        struct.pack_into("<H", fat, selector_cluster * 2, 0xFFFF)
     for copy in range(2):
         start = (RESERVED_SECTORS + copy * FAT_SECTORS) * SECTOR_SIZE
         image[start:start + len(fat)] = fat
@@ -98,6 +109,11 @@ def make_esp(efi: bytes) -> bytes:
         b"BOOTX64 EFI", 0x20, 4, len(payload))
     file_start = efi_dir + 2 * CLUSTER_SIZE
     image[file_start:file_start + len(payload)] = payload
+    if workload_selector is not None:
+        image[boot_dir + 96:boot_dir + 128] = _fat_directory_entry(
+            b"TESSRYN CFG", 0x20, selector_cluster, len(workload_selector))
+        selector_start = efi_dir + (selector_cluster - 2) * CLUSTER_SIZE
+        image[selector_start:selector_start + len(workload_selector)] = workload_selector
     return bytes(image)
 
 
@@ -172,14 +188,14 @@ def _iso_directory_record(name: bytes, extent: int, size: int, directory=False) 
     return bytes(record)
 
 
-def make_iso(efi: bytes) -> bytes:
+def make_iso(efi: bytes, *, workload_selector: bytes | None = None) -> bytes:
     """Return ISO9660 with one EFI El Torito no-emulation FAT16 boot image.
 
     UEFI 2.10 section 13.3.2.1 specifies that El Torito SectorCount 0 or 1
     means the ESP extends to CD end. Count 0 is necessary for this 65536-sector
     FAT image, which exceeds the catalog's 16-bit field. The image is last.
     """
-    esp = make_esp(efi)
+    esp = make_esp(efi, workload_selector=workload_selector)
     path_lba, path_be_lba, root_lba, catalog_lba, boot_lba = 19, 20, 21, 22, 23
     total_blocks = boot_lba + len(esp) // ISO_BLOCK_SIZE
     image = bytearray(total_blocks * ISO_BLOCK_SIZE)

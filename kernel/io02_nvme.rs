@@ -173,6 +173,9 @@ fn vtd_fail(reason: &'static str) -> ! {
 
 #[cfg(all(io02_nvme_dma_test, not(test)))]
 fn dma_test_fail(reason: &'static str) -> ! {
+    #[cfg(io02_nvme_dma_revoke)]
+    crate::diagnostics::print(format_args!("TESSRYN_IO02_DMA_REVOKE_FAIL reason={reason}\n"));
+    #[cfg(not(io02_nvme_dma_revoke))]
     crate::diagnostics::print(format_args!("TESSRYN_IO02_DMA_TEST_FAIL reason={reason}\n"));
     crate::diagnostics::halt()
 }

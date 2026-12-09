@@ -28,6 +28,7 @@ These documents record research, architectural decisions, implementation gates a
 | [Two-CPU user contexts](k03-smp-user.md) | Private CPL3 address spaces and contexts, authenticated peer interrupts, fault containment and validation gates |
 | [Two-CPU timers and shared budgets](k03-smp-budget.md) | Per-CPU preemption, serialized domain reservations, ordered stop accounting and late-stop containment |
 | [Native scheduled admission](k03-native-arrivals.md) | One-worker CPL3 workload, absolute offers, cancellation and actual stop accounting |
+| [Physical per-CPU comparison](physical-percpu-comparison.md) | Physical admission, paired boot plan and offline campaign media preparation |
 | [In-kernel benchmark experiment](native-kernel-benchmarks.md) | Opt-in raw-counter guest observations, capture boundaries and hardware timing gates |
 | [Runtime benchmark experiments](runtime-benchmarks.md) | Actual timer capture intervals, bounded two-CPU contention fixtures and raw timing scope |
 | [AWS CPU boot and recovery](aws-boot-and-recovery.md) | Headless UEFI inputs, local tests and separately approved native EC2 evidence |
@@ -37,6 +38,7 @@ These documents record research, architectural decisions, implementation gates a
 | [IO02 NVMe admin queues](io02-nvme-admin-queues.md) | QEMU admin queue setup and teardown with bus mastering disabled |
 | [IO01/IO02 NVMe VT-d setup](io02-nvme-vtd.md) | QEMU requester-domain activation and translation-capability refusal |
 | [NVMe allowed and denied DMA](io02-nvme-dma-test.md) | One controller Identify transfer with a writable or protected response page |
+| [NVMe DMA mapping revocation](io02-nvme-dma-revocation.md) | Direct before/after evidence for mapping removal after a completed transfer |
 | [Evaluation evidence](evaluation-evidence.md) | Schemas, preregistration, holdouts and measurement rules |
 | [Research](research.md) | Dated primary sources, applicability and open questions |
 | [Review findings](review.md) | Adversarial findings and their resolutions |
