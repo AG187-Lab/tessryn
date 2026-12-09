@@ -304,9 +304,102 @@ def synthetic_fault_fixture():
 FAULT_TRACE, FAULT_BINDING = synthetic_fault_fixture()
 
 
+def synthetic_block_wake_fixture():
+    """Model one INT128 block, an uncharged stable wait, then a second run."""
+    raw = TRACES["preempt"]
+    binding = copy.deepcopy(BINDINGS["preempt"])
+    binding["budget"]["sha256"] = hashlib.sha256(descriptor_bytes("block_wake")).hexdigest()
+    program = binding["context"]["program"]
+    code = bytearray(4096)
+    for label, value in program["instruction_bytes"].items():
+        at = program["offsets"][label]
+        code[at:at + 16] = bytes.fromhex(value)
+    entry = program["offsets"]["loop_end"] + 2
+    # Check the marker, increment once, INT128, and resume at the loop jump.
+    encoded = bytes.fromhex("66b82b00668ee84c396f0875f1f048ff07cd80ebe1")
+    after = entry + 19
+    code[entry:entry + len(encoded)] = encoded
+    program["offsets"].update(block_start=entry, after_block=after)
+    program["instruction_bytes"].update(block_start=encoded.hex(), after_block=encoded[19:].hex())
+    end = program["offsets"]["loop_end"]
+    program["instruction_bytes"]["loop_end"] = code[end:end + 16].hex()
+    old_sha = program["sha256"]
+    program["sha256"] = hashlib.sha256(code).hexdigest()
+    raw = raw.replace(old_sha.encode(), program["sha256"].encode())
+    raw = mutate(raw, "BEGIN", "case", "block_wake")
+
+    capture = number(raw, "TIMER", "entry") + 800
+    retired = capture + 800
+    current = number(raw, "TIMER", "initial") - (capture - number(raw, "TIMER", "arm_before")) * 10 // 16
+    for key, value in {"capture": capture, "retired": retired, "current": current, "isr_before": 0,
+                       "resume_rip": hex(PROFILE["user_code"] + entry), "heartbeat_after": 1, "peer_heartbeat": 2}.items():
+        raw = mutate(raw, "TIMER", key, value)
+    raw = mutate(raw, "TIMER", "peer_heartbeat", 1, 1)
+    for key, value in {"stage": "block", "vector": 128, "error": 0, "rip": hex(PROFILE["user_code"] + after),
+                       "rflags": "0x202", "isr_before": 0, "heartbeat": 1}.items():
+        raw = mutate(raw, "TRAP", key, value, user=True)
+    for key, value in {"resume_rip": hex(PROFILE["user_code"] + after), "heartbeat_before": 1}.items():
+        raw = mutate(raw, "TIMER", key, value, 2)
+
+    # Extend the gap before batch two without extending either charged run.
+    shift = PROFILE["window_ns"] // 10 + 100
+    raw = mutate(raw, "BATCH", "start", number(raw, "BATCH", "start", 1) + shift, 1)
+    for index in (2, 3):
+        for key in ("arm_before", "arm_after", "entry", "capture", "retired"):
+            raw = mutate(raw, "TIMER", key, number(raw, "TIMER", key, index) + shift, index)
+    for key in ("start", "end"):
+        raw = mutate(raw, "STOP", key, number(raw, "STOP", key) + shift)
+
+    cap = SCENARIOS["block_wake"].cap_ns
+    first_charge = (retired - number(raw, "BATCH", "start")) * 10
+    first_total = first_charge + number(raw, "ACCOUNT", "elapsed_ns", 1)
+    second_reserved = cap - first_total
+    second_peer_grant = second_reserved - SCENARIOS["block_wake"].quantum_ns
+    for key, value in {"consumed": first_total, "reserved": second_reserved}.items():
+        raw = mutate(raw, "BATCH", key, value, 1)
+    epoch = number(raw, "BEGIN", "epoch")
+    for cpu, grant in enumerate((SCENARIOS["block_wake"].quantum_ns, second_peer_grant)):
+        raw = mutate(raw, "GRANT", "grant_ns", grant, 2 + cpu)
+        raw = mutate(raw, "GRANT", "hard_ns", (number(raw, "BATCH", "start", 1) - epoch) * 10 + grant, 2 + cpu)
+    total = 0
+    for index in range(4):
+        start = number(raw, "BATCH", "start", index // 2)
+        charge = (number(raw, "TIMER", "retired", index) - start) * 10
+        total += charge
+        reserved = number(raw, "GRANT", "grant_ns", index + 1) if index % 2 == 0 else 0
+        for key, value in {"retired": number(raw, "TIMER", "retired", index), "elapsed_ns": charge,
+                           "consumed": total, "reserved": reserved, "available": cap - total - reserved,
+                           "peer_reserved": reserved, "state": "blocked" if index == 0 else "runnable" if index == 1 else "completed"}.items():
+            raw = mutate(raw, "ACCOUNT", key, value, index)
+
+    witness = (f"TESSRYN_K03_SMP_BUDGET_BLOCK_PEER round=1 baseline_sample={retired + 5} baseline_heartbeat=3 "
+               f"sample={retired + 10} heartbeat=4\n")
+    raw = raw.replace(rows(raw, "ACCOUNT")[0], witness.encode() + rows(raw, "ACCOUNT")[0], 1)
+    peer_reserved = number(raw, "GRANT", "grant_ns", 1)
+    deny = (f"TESSRYN_K03_SMP_BUDGET_DENY round=1 cpu=0 reason=no-runnable-task consumed={first_charge} "
+            f"reserved={peer_reserved} available={cap - first_charge - peer_reserved} halted=0 peer_lease=1 peer_reserved={peer_reserved}\n")
+    raw = raw.replace(rows(raw, "ACCOUNT")[1], deny.encode() + rows(raw, "ACCOUNT")[1], 1)
+    blocked_start = number(raw, "TIMER", "retired", 1) + 100
+    blocked_end = blocked_start + PROFILE["window_ns"] // 10
+    continuation = hex(PROFILE["user_code"] + after)
+    blocked = (f"TESSRYN_K03_SMP_BUDGET_BLOCKED cpu=0 start={blocked_start} end={blocked_end} consumed={first_charge} "
+               f"reserved=0 heartbeat=1 stable=1 resume_rip={continuation} state=blocked\n")
+    wake = (f"TESSRYN_K03_SMP_BUDGET_WAKE cpu=0 task=0 task_generation=1 at={blocked_end} state=runnable "
+            f"consumed={first_charge} reserved=0 heartbeat=1 resume_rip={continuation}\n")
+    raw = raw.replace(rows(raw, "BATCH")[1], (blocked + wake).encode() + rows(raw, "BATCH")[1], 1)
+    raw = mutate(raw, "PASS", "irqs", 3)
+    raw = mutate(raw, "PASS", "consumed", total)
+    return raw, binding
+
+
+BLOCK_TRACE, BLOCK_BINDING = synthetic_block_wake_fixture()
+
+
 class BudgetTraceTests(unittest.TestCase):
     def parse(self, case="preempt", raw=None, binding=None):
-        default_raw, default_binding = (FAULT_TRACE, FAULT_BINDING) if case == "fault" else (TRACES[case], BINDINGS[case])
+        if case == "block_wake": default_raw, default_binding = BLOCK_TRACE, BLOCK_BINDING
+        elif case == "fault": default_raw, default_binding = FAULT_TRACE, FAULT_BINDING
+        else: default_raw, default_binding = TRACES[case], BINDINGS[case]
         return parse_transcript(case, default_raw if raw is None else raw, 33, b"", default_binding if binding is None else binding)
 
     def reject(self, raw, case="preempt"):
@@ -375,6 +468,94 @@ class BudgetTraceTests(unittest.TestCase):
         self.reject(mutate(raw, "DENY", "halted", 1), "fault")
         self.reject(mutate(raw, "ACCOUNT", "state", "failed", 1), "fault")
         self.reject(mutate(raw, "PASS", "irqs", 2), "fault")
+
+    def test_block_wake_preserves_context_and_only_charges_running_intervals(self):
+        result = self.parse("block_wake")
+        first, peer, resumed, final = result["reconciliation"]
+        self.assertEqual((result["irq_count"], result["rounds"], result["shared_grant_clips"]), (3, 2, 2))
+        self.assertEqual([row["state"] for row in result["reconciliation"]], ["blocked", "runnable", "completed", "completed"])
+        self.assertEqual((first["peer_lease"], first["peer_reserved"], first["reserved"]), (1, 400_000_000, 400_000_000))
+        self.assertEqual((peer["peer_lease"], peer["reserved"], final["reserved"]), (0, 0, 0))
+        blocked, wake = result["blocked"], result["wake"]
+        self.assertEqual((blocked["consumed"], wake["consumed"]), (first["charged_ns"], first["charged_ns"]))
+        self.assertEqual((blocked["heartbeat"], blocked["stable"], wake["heartbeat"]), (1, 1, 1))
+        self.assertEqual((blocked["end"], blocked["resume_rip"]), (wake["at"], wake["resume_rip"]))
+        self.assertEqual(result["task_consumed_ns"][0], first["charged_ns"] + resumed["charged_ns"])
+        self.assertEqual(result["consumed_ns"], 194_015_000)
+        self.assertGreaterEqual((blocked["end"] - blocked["start"]) * 10, PROFILE["window_ns"])
+        self.assertLess(result["block_peer_progress"]["baseline_heartbeat"], result["block_peer_progress"]["heartbeat"])
+        self.assertTrue(result["denied_redispatch"]); self.assertFalse(result["halted"])
+
+    def test_block_requires_bound_int128_and_exact_continuation_jump(self):
+        for position in (18, 20):
+            bad = copy.deepcopy(BLOCK_BINDING)
+            code = bytearray.fromhex(bad["context"]["program"]["instruction_bytes"]["block_start"])
+            code[position] ^= 1
+            bad["context"]["program"]["instruction_bytes"]["block_start"] = code.hex()
+            with self.subTest(instruction=position), self.assertRaises(ValueError):
+                self.parse("block_wake", binding=bad)
+        for field, value in (("offsets", BLOCK_BINDING["context"]["program"]["offsets"]["after_block"] - 1),
+                             ("instruction_bytes", "eb00")):
+            bad = copy.deepcopy(BLOCK_BINDING)
+            bad["context"]["program"][field]["after_block"] = value
+            with self.subTest(binding=field), self.assertRaises(ValueError):
+                self.parse("block_wake", binding=bad)
+
+    def test_block_stop_requires_exact_software_gate_and_live_timer_drain(self):
+        raw = BLOCK_TRACE
+        for key, value in (("stage", "timer"), ("vector", 67), ("error", 4), ("rip", hex(PROFILE["user_code"])),
+                           ("rflags", "0x10202"), ("rflags", "0x242"), ("isr_before", 8), ("gpr", "0" * 240)):
+            with self.subTest(trap=key, value=value): self.reject(mutate(raw, "TRAP", key, value, user=True), "block_wake")
+        for key, value in (("current", 0), ("current", number(raw, "TIMER", "initial")), ("irr_before", 8),
+                           ("isr_before", 8), ("irr_after", 8), ("isr_after", 8), ("retire_count", 1),
+                           ("heartbeat_after", 2), ("resume_rip", hex(PROFILE["user_code"]))):
+            with self.subTest(timer=key): self.reject(mutate(raw, "TIMER", key, value), "block_wake")
+
+    def test_block_peer_progress_follows_retirement_and_precedes_peer_timer(self):
+        raw = BLOCK_TRACE
+        witness, = rows(raw, "BLOCK_PEER")
+        self.reject(raw.replace(witness, b"", 1), "block_wake")
+        for key, value in (("baseline_sample", number(raw, "TIMER", "retired") - 1),
+                           ("sample", number(raw, "TIMER", "capture", 1)),
+                           ("heartbeat", number(raw, "BLOCK_PEER", "baseline_heartbeat")),
+                           ("heartbeat", number(raw, "TIMER", "heartbeat_after", 1) + 1)):
+            with self.subTest(witness=key): self.reject(mutate(raw, "BLOCK_PEER", key, value), "block_wake")
+
+    def test_blocked_window_preserves_unreserved_charge_heartbeat_and_context(self):
+        raw = BLOCK_TRACE
+        for key, value in (("start", number(raw, "TIMER", "retired", 1) - 1),
+                           ("end", number(raw, "BLOCKED", "start") + PROFILE["window_ns"] // 10 - 1),
+                           ("consumed", number(raw, "BLOCKED", "consumed") + PROFILE["window_ns"]),
+                           ("reserved", 1), ("heartbeat", 2), ("stable", 2),
+                           ("resume_rip", hex(PROFILE["user_code"])), ("state", "runnable")):
+            with self.subTest(blocked=key): self.reject(mutate(raw, "BLOCKED", key, value), "block_wake")
+        self.reject(mutate(raw, "BATCH", "consumed", number(raw, "BATCH", "consumed", 1) + PROFILE["window_ns"], 1), "block_wake")
+        self.reject(mutate(raw, "BATCH", "start", number(raw, "WAKE", "at") - 1, 1), "block_wake")
+
+    def test_wake_requires_original_task_identity_and_unchanged_saved_state(self):
+        raw = BLOCK_TRACE
+        for key, value in (("cpu", 1), ("task", 1), ("task_generation", 2), ("state", "blocked"),
+                           ("at", number(raw, "BLOCKED", "end") - 1), ("consumed", number(raw, "WAKE", "consumed") + 1),
+                           ("reserved", 1), ("heartbeat", 2), ("resume_rip", hex(PROFILE["user_code"]))):
+            with self.subTest(wake=key): self.reject(mutate(raw, "WAKE", key, value), "block_wake")
+        wake, = rows(raw, "WAKE")
+        self.reject(raw.replace(wake, b"", 1), "block_wake")
+        self.reject(raw.replace(wake, wake + wake, 1), "block_wake")
+
+    def test_block_retirement_denies_redispatch_and_retains_peer_reservation(self):
+        raw = BLOCK_TRACE
+        for key, value in (("state", "runnable"), ("peer_lease", 0), ("peer_reserved", 0), ("reserved", 0), ("halted", 1)):
+            with self.subTest(account=key): self.reject(mutate(raw, "ACCOUNT", key, value), "block_wake")
+        denied, = rows(raw, "DENY")
+        self.reject(raw.replace(denied, b"", 1), "block_wake")
+        self.reject(mutate(raw, "DENY", "peer_reserved", 0), "block_wake")
+        first = rows(raw, "ACCOUNT")[0]
+        self.reject(raw.replace(first, first + first, 1), "block_wake")
+        for kind, key, value, index, user in (("GRANT", "lease", 1, 2, False), ("TIMER", "lease", 1, 2, False),
+                ("ACCOUNT", "lease", 1, 2, False), ("TRAP", "generation", 1, 2, True),
+                ("TIMER", "resume_rip", hex(PROFILE["user_code"] + BLOCK_BINDING["context"]["program"]["offsets"]["block_start"]), 2, False),
+                ("TIMER", "heartbeat_before", 0, 2, False)):
+            with self.subTest(resume=kind, field=key): self.reject(mutate(raw, kind, key, value, index, user), "block_wake")
 
     def test_process_case_and_compiled_binding_are_required(self):
         for code, stderr in ((None, b""), (True, b""), (0, b""), (33, b"host error")):
@@ -456,7 +637,7 @@ class BudgetTraceTests(unittest.TestCase):
 
     def test_terminal_ap_ack_heartbeats_and_retained_payloads(self):
         for case in CASES:
-            raw = FAULT_TRACE if case == "fault" else TRACES[case]
+            raw = BLOCK_TRACE if case == "block_wake" else FAULT_TRACE if case == "fault" else TRACES[case]
             for key, value in (("ap_ack", 0), ("stable0", 0), ("stable1", 0), ("end", number(raw, "STOP", "start") + 1)):
                 self.reject(mutate(raw, "STOP", key, value), case)
             self.reject(mutate(raw, "PAYLOAD", "sha256", "0" * 64, 3, True), case)
