@@ -78,3 +78,8 @@ and measurement authorization false. Inference quantum selection still requires
 representative native model execution, numerical quality, registered latency and
 goodput objectives, and independent runs under the
 [inference performance contract](inference-performance.md). AWS remains on hold.
+
+The native scheduled-arrival CI workflow also runs the ledger during its verified
+export. Its public summary includes only ledger scope, counts, qualification
+flags and the report digest. The complete report remains in the ignored build
+directory; the existing public artifact allowlist is unchanged.
