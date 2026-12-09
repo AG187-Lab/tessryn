@@ -1,8 +1,8 @@
 # NVMe DMA checkpoint timeout in QEMU
 
-Status. Intended experiment contract. Actual original-kernel captures, packet
-replay and clean-revision verification are pending. Commands below describe
-the opt-in profile; they are not recorded execution evidence.
+Status. Implementation experiment. Qualification evidence must be bound to the
+exact revision and recorded in PR/result packets. Synthetic, host and build
+checks alone do not establish execution qualification.
 
 This bounded [IO01](https://github.com/AG187-Lab/tessryn/issues/9) and
 [IO02](https://github.com/AG187-Lab/tessryn/issues/10) experiment exercises a

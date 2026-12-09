@@ -40,6 +40,7 @@ These documents record research, architectural decisions, implementation gates a
 | [NVMe allowed and denied DMA](io02-nvme-dma-test.md) | One controller Identify transfer with a writable or protected response page |
 | [NVMe DMA mapping revocation](io02-nvme-dma-revocation.md) | Direct before/after evidence for mapping removal after a completed transfer |
 | [NVMe DMA checkpoint timeout](io02-nvme-dma-timeout.md) | Expected control timeout after a completed transfer, with separate cleanup and retained-memory evidence |
+| [Fixed NVMe namespace discovery](io02-nvme-namespace.md) | Present/absent Identify Namespace controls for one read-only 8 MiB QEMU namespace |
 | [Evaluation evidence](evaluation-evidence.md) | Schemas, preregistration, holdouts and measurement rules |
 | [Research](research.md) | Dated primary sources, applicability and open questions |
 | [Review findings](review.md) | Adversarial findings and their resolutions |
@@ -72,5 +73,6 @@ The [shared-budget profile](k03-smp-budget.md) exercises two emulated CPUs, and
 the [scheduled workload](k03-native-arrivals.md) tests cancellation on one
 user-mode worker. The kernel can also [identify an emulated NVMe controller
 through VT-d](io02-nvme-dma-test.md). The [roadmap](roadmap.md#current-progress)
-tracks open reviews, physical storage and platform qualification, and the
-remaining steps toward GPU execution and distributed inference.
+tracks the six recent landings, namespace discovery, physical storage and platform
+qualification, and the planned single-instance EC2 GPU inference step toward
+distributed inference. None establishes current GPU execution or inference.

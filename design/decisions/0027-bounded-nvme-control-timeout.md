@@ -1,8 +1,9 @@
 # ADR 0027. Observe bounded control timeout after completed DMA
 
 Date. 2026-12-08.
-Status. Local preparation; actual guest captures, packet replay and final clean
-revision verification are pending. No execution result is claimed here.
+Status. Implementation experiment. Qualification evidence must be bound to the
+exact revision and recorded in PR/result packets. Synthetic, host and build
+checks alone do not establish execution qualification.
 
 ## Decision
 
