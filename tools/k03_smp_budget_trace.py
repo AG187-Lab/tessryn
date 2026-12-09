@@ -173,6 +173,10 @@ def _stop_trap(trace, cpu, lease, root, space, stack, program, heartbeat, *, fau
         and row["rflags"] & 0x202 == 0x202 and row["rflags"] & ~0x10ad7 == 0 and space["trap_start"] <= fp
         and row["kernel_rsp"] % 16 == 0 and stack[0] <= row["kernel_rsp"] <= stack[1] - 576,
         "SMP budget actual CPL3 stop/frame/continuation escaped its CPU")
+    if fault:
+        # Equal-marker CMP clears CF; INC 0->1 clears the arithmetic flags.
+        # The page fault pushes RF=1 in the saved hardware frame.
+        require(row["rflags"] == 0x10202, "SMP budget fault flags differ from the bound instruction path")
     require(type(row["gpr"]) is str and re.fullmatch(r"[0-9a-f]{240}", row["gpr"])
         and type(row["fp_image"]) is str and re.fullmatch(r"[0-9a-f]{1024}", row["fp_image"]), "SMP budget full GPR or legacy FP image missing")
     rsi = fault_address if fault else PROFILE["peer"]

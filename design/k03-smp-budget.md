@@ -64,7 +64,11 @@ retirement. Two heartbeat samples taken after that retirement must show the
 peer progressing before its own timer stop. The BSP applies both receipts
 after the hardware stops, in retirement order. In that ledger, the failed
 task cannot be dispatched again, and the peer's reservation stays intact
-until its own receipt is applied. The historical packet covers the original
+until its own receipt is applied. Replay requires the fault's exact saved
+RFLAGS (`0x10202`): the bound successful marker comparison clears carry,
+the heartbeat increment from zero to one clears the other arithmetic flags,
+and the page fault saves the resume flag. Timer stops retain their existing
+variable loop-position flags. The historical packet covers the original
 two cases; the fault extension is a separate draft candidate. Broader
 application recovery and arbitrary-program admission remain open.
 

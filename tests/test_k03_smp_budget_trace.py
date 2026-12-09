@@ -273,7 +273,7 @@ def synthetic_fault_fixture():
     gpr = bytearray.fromhex(field(raw, "TRAP", "gpr", user=True))
     gpr[9 * 8:10 * 8] = target.to_bytes(8, "little")
     for key, value in {"stage": "fault", "vector": 14, "error": 4, "rip": hex(PROFILE["user_code"] + program["offsets"]["peer_fault"]),
-                       "cr2": hex(target), "isr_before": 0, "heartbeat": 1, "gpr": gpr.hex()}.items():
+                       "rflags": "0x10202", "cr2": hex(target), "isr_before": 0, "heartbeat": 1, "gpr": gpr.hex()}.items():
         raw = mutate(raw, "TRAP", key, value, user=True)
     first_account = rows(raw, "ACCOUNT")[0]
     witness = (f"TESSRYN_K03_SMP_BUDGET_FAULT_PEER round=1 baseline_sample={retired + 5} baseline_heartbeat=3 "
@@ -353,6 +353,11 @@ class BudgetTraceTests(unittest.TestCase):
             with self.subTest(current=impossible), self.assertRaisesRegex(ValueError, "countdown contradicts its HPET bracket"):
                 self.parse("fault", mutate(raw, "TIMER", "current", impossible))
         self.reject(mutate(raw, "TIMER", "isr_before", 0, 1), "fault")
+
+    def test_fault_flags_require_hardware_rf_and_single_increment_result(self):
+        for name, flags in (("missing fault RF", 0x202), ("incorrect zero flag", 0x10242)):
+            with self.subTest(flags=name), self.assertRaisesRegex(ValueError, "fault flags differ"):
+                self.parse("fault", mutate(FAULT_TRACE, "TRAP", "rflags", hex(flags), user=True))
 
     def test_fault_requires_post_retirement_peer_progress_and_exact_charge(self):
         raw = FAULT_TRACE
