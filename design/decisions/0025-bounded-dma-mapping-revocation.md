@@ -1,7 +1,8 @@
 # ADR 0025. Observe DMA mapping revocation after completed device activity
 
 Date. 2026-12-02.
-Status. Implementation experiment with exact-profile review pending.
+Status. Exact-profile implementation experiment with verified execution recorded
+below. IO01/IO02 qualification remains open.
 
 ## Decision
 
@@ -37,7 +38,25 @@ logs, UART waiting and register polling remain bounded.
 The first transfer establishes prior use of the mapping. Cache occupancy is
 not independently observed. QMP independently captures memory and device
 state; PCI bus-master status remains a guest readback. Offline replay checks
-packet consistency and does not authenticate the capture host.
+evidence-packet consistency and does not authenticate the capture host. It does
+not perform storage journal replay or establish interrupted-write recovery.
+
+The retained and revoked guests, case-bound twin builds and packet replay passed
+the [Linux pci-discovery job](https://github.com/AG187-Lab/tessryn/actions/runs/46982901405/job/143828634668)
+at [revision cf84d8d](https://github.com/AG187-Lab/tessryn/commit/cf84d8d040b597438d3a9f225c609e6f3caf4ec7).
+That result records execution of the historical revision on the pinned emulator
+profile. Later revisions require their own verification.
+
+Neither [IO01](https://github.com/AG187-Lab/tessryn/issues/9) nor
+[IO02](https://github.com/AG187-Lab/tessryn/issues/10) is completed by this
+experiment. IO01 still requires selected PCI and ACPI/platform discovery with
+validated mappings, interrupts and capability-scoped DMA regions on qualified
+physical profiles, with unauthorized-DMA containment and mapping/reset evidence
+that records required reset/power behavior. IO02 still requires selected native
+storage and namespace I/O, a persistent journal/object store, original-image
+installation and boot, interrupted-write recovery and journal replay, versioned
+images and recoverable installation metadata. Production storage and installation
+authority must remain distinct from untrusted candidate experiment permissions.
 
 The [reproduction and evidence contract](../io02-nvme-dma-revocation.md) and
 [evaluation authority policy](0008-evaluation-and-recursive-improvement.md)

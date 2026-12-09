@@ -58,14 +58,32 @@ retain the runner's fixed bounds.
 QMP captures memory and device state directly. PCI BME is a source-checked
 guest readback, not independently exposed by `query-pci`. The first transfer
 establishes prior mapping use; IOTLB cache occupancy is a model inference,
-not a direct observation. Offline replay establishes consistency, not host
-authentication. Synthetic tests validate rejection paths; only actual guest
-captures are implementation execution evidence.
+not a direct observation. Offline evidence-packet replay establishes consistency,
+not host authentication. It does not perform storage journal replay or establish
+recovery from interrupted writes. Synthetic tests validate rejection paths; only
+actual guest captures are implementation execution evidence.
 
 Cancellation of in-flight DMA, memory reuse, interrupt remapping, namespace
 I/O, persistence and physical/cloud qualification remain open. This experiment
 collects no performance samples and establishes no GPU or inference capability.
 [ADR 0025](decisions/0025-bounded-dma-mapping-revocation.md)
+
+Neither [IO01](https://github.com/AG187-Lab/tessryn/issues/9) nor
+[IO02](https://github.com/AG187-Lab/tessryn/issues/10) is completed by this
+experiment. Their remaining acceptance gates include:
+
+- IO01: selected PCI and ACPI/platform discovery with validated mappings,
+  interrupts and capability-scoped IOMMU/DMA regions on qualified physical
+  profiles; unauthorized-DMA containment, interrupt traces and mapping/reset
+  evidence that records required reset/power behavior.
+- IO02: selected native storage and namespace I/O, a persistent journal/object
+  store, installation and boot of the original image, interrupted-write recovery
+  and journal replay, versioned images and recoverable installation metadata,
+  with installation/reboot and storage-integrity evidence.
+
+Authorized production storage and installation require their own scoped
+authority, distinct from untrusted candidate experiment permissions under the
+[evaluation authority policy](decisions/0008-evaluation-and-recursive-improvement.md).
 
 ## Reproduce offline
 
