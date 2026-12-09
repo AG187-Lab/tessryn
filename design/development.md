@@ -56,7 +56,7 @@ The [two-CPU budget profile](k03-smp-budget.md) adds local timer stops and
 serialized shared-domain reservations. Its [clean packet](../evidence/k03-smp-budget/README.md)
 records six CPL3 timer traps, both contexts resuming, two clipped grants in the
 normal case and full late charges with peer ownership retained until
-reconciliation. Independent dispatch, deadline and blocked/woken fixtures,
+reconciliation. A separate [fault case](https://github.com/AG187-Lab/tessryn/pull/75) preserves peer execution after the other CPU retires its fault and reconciles each reservation from its own receipt. Independent dispatch, deadline and blocked/woken fixtures,
 safe reuse and physical clocks remain open.
 
 The [native scheduled-admission experiment](k03-native-arrivals.md) uses the
@@ -65,7 +65,7 @@ three scheduled workloads at quanta 4 and 16 with a separate cancellation
 and completion test. Its replay preserves offer delay, ready-queue wait,
 timer handling and exact retirement charges in QEMU virtual time.
 
-Storage work has progressed from [PCI discovery](io01-pci-discovery.md) to one [NVMe Identify command with allowed and denied DMA](io02-nvme-dma-test.md). The remaining storage gates include namespace I/O, persistence and installation. For active reviews, the physical boot count and prerequisites, see the [current roadmap](roadmap.md#current-progress).
+Storage work has progressed from [PCI discovery](io01-pci-discovery.md) through [allowed and denied DMA](io02-nvme-dma-test.md) to [mapping revocation after a completed NVMe transfer](io02-nvme-dma-revocation.md). The remaining storage gates include namespace I/O, persistence and installation. For active reviews, the physical boot count and prerequisites, see the [current roadmap](roadmap.md#current-progress).
 
 [Physical hardware requirements](hardware-intake.md) are ready through
 [PR #64](https://github.com/AG187-Lab/tessryn/pull/64). No server has been rented or
