@@ -69,7 +69,7 @@ RFLAGS (`0x10202`): the bound successful marker comparison clears carry,
 the heartbeat increment from zero to one clears the other arithmetic flags,
 and the page fault saves the resume flag. Timer stops retain their existing
 variable loop-position flags. The historical packet covers the original
-two cases; the fault extension is a separate draft candidate. Broader
+two cases. The separate [fault extension and reviewed captures](https://github.com/AG187-Lab/tessryn/pull/75) landed in `bf0c53d`. Broader
 application recovery and arbitrary-program admission remain open.
 
 ## Validation and limits
