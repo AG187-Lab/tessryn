@@ -456,3 +456,64 @@ jobs:
             build/io02-dma-revoke/revoked/run/after-vtd-iotlb.bin
           if-no-files-found: error
           retention-days: 14
+
+      - name: Test checkpoint timeout containment and build case-bound twins
+        run: |
+          python3 -B -m unittest discover -s tests -p 'test_io02_nvme_dma_timeout*.py' -v
+          build/toolchain/bin/rustc --edition=2024 --test -D warnings --cfg io02_nvme_registers --cfg io02_nvme_admin_queues --cfg io02_nvme_dma_isolation --cfg io02_nvme_dma_test --cfg io02_nvme_dma_revoke --cfg io02_nvme_dma_timeout kernel/io01_pci.rs -o build/io02-dma-timeout-host-tests
+          build/io02-dma-timeout-host-tests
+          python3 tools/build_io01_pci.py --nvme-dma-timeout --case checkpoint-timeout --out build/io02-dma-timeout/checkpoint-timeout/a
+          python3 tools/build_io01_pci.py --nvme-dma-timeout --case checkpoint-timeout --out build/io02-dma-timeout/checkpoint-timeout/b
+          python3 tools/build_io01_pci.py --nvme-dma-timeout --case checkpoint-timeout --compare build/io02-dma-timeout/checkpoint-timeout/a/manifest.json build/io02-dma-timeout/checkpoint-timeout/b/manifest.json
+      - name: Cross-check expected control timeout and retained cleanup against paused QMP
+        run: |
+          python3 tools/run_io01_pci.py --nvme-dma-timeout --case checkpoint-timeout --manifest build/io02-dma-timeout/checkpoint-timeout/a/manifest.json --out build/io02-dma-timeout/checkpoint-timeout/run --allow-qemu
+          python3 tools/run_io01_pci.py --nvme-dma-timeout --case checkpoint-timeout --manifest build/io02-dma-timeout/checkpoint-timeout/a/manifest.json --out build/io02-dma-timeout/checkpoint-timeout/run --verify
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: success()
+        with:
+          name: io02-nvme-dma-checkpoint-timeout-evidence
+          path: |
+            build/io02-dma-timeout/checkpoint-timeout/a/manifest.json
+            build/io02-dma-timeout/checkpoint-timeout/a/BOOTX64.EFI
+            build/io02-dma-timeout/checkpoint-timeout/a/boot.img
+            build/io02-dma-timeout/checkpoint-timeout/a/notices/tessryn-LICENSE
+            build/io02-dma-timeout/checkpoint-timeout/a/notices/tessryn-NOTICE
+            build/io02-dma-timeout/checkpoint-timeout/a/notices/rust-LICENSE-APACHE
+            build/io02-dma-timeout/checkpoint-timeout/a/notices/rust-LICENSE-MIT
+            build/io02-dma-timeout/checkpoint-timeout/a/notices/rust-COPYRIGHT
+            build/io02-dma-timeout/checkpoint-timeout/b/manifest.json
+            build/io02-dma-timeout/checkpoint-timeout/b/BOOTX64.EFI
+            build/io02-dma-timeout/checkpoint-timeout/b/boot.img
+            build/io02-dma-timeout/checkpoint-timeout/b/notices/tessryn-LICENSE
+            build/io02-dma-timeout/checkpoint-timeout/b/notices/tessryn-NOTICE
+            build/io02-dma-timeout/checkpoint-timeout/b/notices/rust-LICENSE-APACHE
+            build/io02-dma-timeout/checkpoint-timeout/b/notices/rust-LICENSE-MIT
+            build/io02-dma-timeout/checkpoint-timeout/b/notices/rust-COPYRIGHT
+            build/io02-dma-timeout/checkpoint-timeout/run/result.json
+            build/io02-dma-timeout/checkpoint-timeout/run/serial.log
+            build/io02-dma-timeout/checkpoint-timeout/run/stderr.log
+            build/io02-dma-timeout/checkpoint-timeout/run/qmp-recv.log
+            build/io02-dma-timeout/checkpoint-timeout/run/qmp-send.log
+            build/io02-dma-timeout/checkpoint-timeout/run/control.log
+            build/io02-dma-timeout/checkpoint-timeout/run/before-nvme-registers.bin
+            build/io02-dma-timeout/checkpoint-timeout/run/before-nvme-admin.bin
+            build/io02-dma-timeout/checkpoint-timeout/run/before-vtd-state.bin
+            build/io02-dma-timeout/checkpoint-timeout/run/before-vtd-tables.bin
+            build/io02-dma-timeout/checkpoint-timeout/run/before-vtd-fsts.bin
+            build/io02-dma-timeout/checkpoint-timeout/run/before-vtd-frcd.bin
+            build/io02-dma-timeout/checkpoint-timeout/run/before-dma-sq.bin
+            build/io02-dma-timeout/checkpoint-timeout/run/before-dma-cq.bin
+            build/io02-dma-timeout/checkpoint-timeout/run/before-dma-data.bin
+            build/io02-dma-timeout/checkpoint-timeout/run/after-nvme-registers.bin
+            build/io02-dma-timeout/checkpoint-timeout/run/after-nvme-admin.bin
+            build/io02-dma-timeout/checkpoint-timeout/run/after-vtd-state.bin
+            build/io02-dma-timeout/checkpoint-timeout/run/after-vtd-tables.bin
+            build/io02-dma-timeout/checkpoint-timeout/run/after-vtd-fsts.bin
+            build/io02-dma-timeout/checkpoint-timeout/run/after-vtd-frcd.bin
+            build/io02-dma-timeout/checkpoint-timeout/run/after-dma-sq.bin
+            build/io02-dma-timeout/checkpoint-timeout/run/after-dma-cq.bin
+            build/io02-dma-timeout/checkpoint-timeout/run/after-dma-data.bin
+            build/io02-dma-timeout/checkpoint-timeout/run/after-vtd-iotlb.bin
+          if-no-files-found: error
+          retention-days: 14

@@ -1,5 +1,8 @@
 //! One namespace-less Identify transfer through the pinned VT-d domain.
 
+#[path = "io02_nvme_containment.rs"]
+mod containment;
+
 #[cfg(any(io02_nvme_dma_revoke, test))]
 #[path = "io02_nvme_dma_revoke.rs"]
 mod revoke;
@@ -178,10 +181,9 @@ fn cycle(io: &mut impl DeviceIo, denied: bool) -> Result<Observation, &'static s
     {
         return Err("dma-initial-state");
     }
-    let completed = execute(io, command);
-    let stopped = stop(io, command);
-    stopped?;
-    let cqe = completed?;
+    let operation = execute(io, command);
+    let cleanup = containment::CleanupOutcome::from_result(stop(io, command));
+    let cqe = containment::AttemptOutcome { operation, cleanup }.into_legacy()?;
     // The pinned nvme_tx path discards the failed payload MemTxResult.
     // A successful CQE is expected in both arms; the VT-d fault and canary
     // establish denial independently.

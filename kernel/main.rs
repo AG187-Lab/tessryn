@@ -27,6 +27,9 @@ compile_error!("the denied DMA arm requires the separate NVMe transfer test");
 compile_error!("DMA mapping revocation requires its separate initially allowed transfer image");
 #[cfg(all(io02_dma_revoked, not(io02_nvme_dma_revoke)))]
 compile_error!("the revoked DMA arm requires the separate mapping revocation image");
+#[cfg(all(io02_nvme_dma_timeout, any(not(io02_nvme_dma_revoke),
+    not(io02_nvme_dma_test), io02_dma_revoked, io02_dma_denied)))]
+compile_error!("the UART timeout control requires its separate initially allowed revocation image");
 #[cfg(all(io01_pci, any(not(k01_emulator), not(k01_case = "normal"), k01_aws,
     k01_high_handoff, k02_native, k02_matrix, k02_region_service, k03_timer,
     k03_smp, k03_smp_user, k03_smp_budget, native_benchmarks, smp_benchmarks)))]
