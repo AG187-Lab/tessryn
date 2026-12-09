@@ -34,7 +34,7 @@ December 8, 2026. The latest implementation on the main branch is [PR #80](https
 
 ### Work in review and physical readiness
 
-The pending scheduler change accounts for a faulting task while its peer retains its reservation. A separate runtime change preserves diagnostics for failed captures. The first runtime observation attempt on the December 2 main revision failed and a retry passed. The cause of the original failure remains unresolved. [Fault accounting #75](https://github.com/AG187-Lab/tessryn/pull/75) · [Capture diagnostics #81](https://github.com/AG187-Lab/tessryn/pull/81)
+The pending scheduler change accounts for a faulting task while its peer retains its reservation. A separate runtime change records safe failure metadata for both repeated captures while keeping raw diagnostics private. The first runtime observation attempt on the December 2 main revision failed and a retry passed. The cause of the original failure remains unresolved. [Fault accounting #75](https://github.com/AG187-Lab/tessryn/pull/75) · [Capture diagnostics #81](https://github.com/AG187-Lab/tessryn/pull/81)
 
 The storage follow-up tests revoking a DMA mapping after a completed transfer, with a retained mapping as the control. In-flight cancellation and safe page reuse remain separate gates. [Revocation #82](https://github.com/AG187-Lab/tessryn/pull/82)
 
@@ -81,7 +81,7 @@ A correctly refused notebook placement passes a negative admission test. It does
 
 ## Scope and measurement discipline
 
-The first version supports one model architecture and precision contract, one qualified NVIDIA family with exact device profiles, and selected native NIC/storage profiles. Breadth is constrained; the distributed execution path is present end to end.
+The first release requires one model architecture and precision contract, one qualified NVIDIA family with exact device profiles, and selected native NIC and storage profiles. These components must execute the distributed inference path end to end.
 
 CPU inference is internal bring-up tooling. The product demonstration requires native accelerator execution. Direct GPU/NIC DMA is an optional measured optimization; the first path can reuse pinned host buffers with explicit copies and ordering.
 
