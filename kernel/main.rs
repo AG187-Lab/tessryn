@@ -33,6 +33,11 @@ compile_error!("the absent namespace arm requires the separate namespace discove
 compile_error!("DMA mapping revocation requires its separate initially allowed transfer image");
 #[cfg(all(io02_dma_revoked, not(io02_nvme_dma_revoke)))]
 compile_error!("the revoked DMA arm requires the separate mapping revocation image");
+#[cfg(all(io02_nvme_block_read, any(not(io02_nvme_namespace), io02_namespace_absent,
+    io02_nvme_dma_revoke, io02_dma_denied)))]
+compile_error!("block Read requires its separate present namespace image with writable DMA responses");
+#[cfg(all(io02_read_out_of_range, not(io02_nvme_block_read)))]
+compile_error!("the out-of-range Read arm requires the separate block Read image");
 #[cfg(all(io01_pci, any(not(k01_emulator), not(k01_case = "normal"), k01_aws,
     k01_high_handoff, k02_native, k02_matrix, k02_region_service, k03_timer,
     k03_smp, k03_smp_user, k03_smp_budget, native_benchmarks, smp_benchmarks)))]

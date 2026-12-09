@@ -547,3 +547,100 @@ jobs:
             build/io02-dma-revoke/revoked/run/after-vtd-iotlb.bin
           if-no-files-found: error
           retention-days: 14
+
+      - name: Test fixed block read and build case-bound twins
+        run: |
+          python3 -B -m unittest discover -s tests -p 'test_io02_nvme_block_read*.py' -v
+          build/toolchain/bin/rustc --edition=2024 --test -D warnings --cfg io02_nvme_registers --cfg io02_nvme_admin_queues --cfg io02_nvme_dma_isolation --cfg io02_nvme_dma_test --cfg io02_nvme_namespace --cfg io02_nvme_block_read kernel/io01_pci.rs -o build/io02-block-read-host-tests
+          build/io02-block-read-host-tests
+          build/toolchain/bin/rustc --edition=2024 --test -D warnings --cfg io02_nvme_dma_test --cfg io02_nvme_block_read kernel/io02_vtd.rs -o build/io02-block-read-vtd-tests
+          build/io02-block-read-vtd-tests
+          for case in read out-of-range; do
+            python3 tools/build_io01_pci.py --nvme-block-read --case "$case" --out "build/io02-block-read/$case/a"
+            python3 tools/build_io01_pci.py --nvme-block-read --case "$case" --out "build/io02-block-read/$case/b"
+            python3 tools/build_io01_pci.py --nvme-block-read --case "$case" --compare "build/io02-block-read/$case/a/manifest.json" "build/io02-block-read/$case/b/manifest.json"
+          done
+      - name: Cross-check read payload and out-of-range control against paused QMP
+        run: |
+          status=0
+          for case in read out-of-range; do
+            if python3 tools/run_io01_pci.py --nvme-block-read --case "$case" --manifest "build/io02-block-read/$case/a/manifest.json" --out "build/io02-block-read/$case/run" --allow-qemu; then
+              python3 tools/run_io01_pci.py --nvme-block-read --case "$case" --manifest "build/io02-block-read/$case/a/manifest.json" --out "build/io02-block-read/$case/run" --verify || status=1
+            else
+              status=1
+            fi
+          done
+          exit "$status"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: success()
+        with:
+          name: io02-nvme-block-read-evidence
+          path: |
+            build/io02-block-read/read/a/manifest.json
+            build/io02-block-read/read/a/BOOTX64.EFI
+            build/io02-block-read/read/a/boot.img
+            build/io02-block-read/read/a/notices/tessryn-LICENSE
+            build/io02-block-read/read/a/notices/tessryn-NOTICE
+            build/io02-block-read/read/a/notices/rust-LICENSE-APACHE
+            build/io02-block-read/read/a/notices/rust-LICENSE-MIT
+            build/io02-block-read/read/a/notices/rust-COPYRIGHT
+            build/io02-block-read/read/b/manifest.json
+            build/io02-block-read/read/b/BOOTX64.EFI
+            build/io02-block-read/read/b/boot.img
+            build/io02-block-read/read/b/notices/tessryn-LICENSE
+            build/io02-block-read/read/b/notices/tessryn-NOTICE
+            build/io02-block-read/read/b/notices/rust-LICENSE-APACHE
+            build/io02-block-read/read/b/notices/rust-LICENSE-MIT
+            build/io02-block-read/read/b/notices/rust-COPYRIGHT
+            build/io02-block-read/read/run/result.json
+            build/io02-block-read/read/run/serial.log
+            build/io02-block-read/read/run/stderr.log
+            build/io02-block-read/read/run/qmp-recv.log
+            build/io02-block-read/read/run/qmp-send.log
+            build/io02-block-read/read/run/nvme-registers.bin
+            build/io02-block-read/read/run/nvme-admin-final.bin
+            build/io02-block-read/read/run/vtd-state.bin
+            build/io02-block-read/read/run/vtd-tables.bin
+            build/io02-block-read/read/run/dma-sq.bin
+            build/io02-block-read/read/run/dma-cq.bin
+            build/io02-block-read/read/run/dma-data.bin
+            build/io02-block-read/read/run/vtd-fsts.bin
+            build/io02-block-read/read/run/vtd-frcd.bin
+            build/io02-block-read/read/run/io-sq.bin
+            build/io02-block-read/read/run/io-cq.bin
+            build/io02-block-read/read/run/read-data.bin
+            build/io02-block-read/out-of-range/a/manifest.json
+            build/io02-block-read/out-of-range/a/BOOTX64.EFI
+            build/io02-block-read/out-of-range/a/boot.img
+            build/io02-block-read/out-of-range/a/notices/tessryn-LICENSE
+            build/io02-block-read/out-of-range/a/notices/tessryn-NOTICE
+            build/io02-block-read/out-of-range/a/notices/rust-LICENSE-APACHE
+            build/io02-block-read/out-of-range/a/notices/rust-LICENSE-MIT
+            build/io02-block-read/out-of-range/a/notices/rust-COPYRIGHT
+            build/io02-block-read/out-of-range/b/manifest.json
+            build/io02-block-read/out-of-range/b/BOOTX64.EFI
+            build/io02-block-read/out-of-range/b/boot.img
+            build/io02-block-read/out-of-range/b/notices/tessryn-LICENSE
+            build/io02-block-read/out-of-range/b/notices/tessryn-NOTICE
+            build/io02-block-read/out-of-range/b/notices/rust-LICENSE-APACHE
+            build/io02-block-read/out-of-range/b/notices/rust-LICENSE-MIT
+            build/io02-block-read/out-of-range/b/notices/rust-COPYRIGHT
+            build/io02-block-read/out-of-range/run/result.json
+            build/io02-block-read/out-of-range/run/serial.log
+            build/io02-block-read/out-of-range/run/stderr.log
+            build/io02-block-read/out-of-range/run/qmp-recv.log
+            build/io02-block-read/out-of-range/run/qmp-send.log
+            build/io02-block-read/out-of-range/run/nvme-registers.bin
+            build/io02-block-read/out-of-range/run/nvme-admin-final.bin
+            build/io02-block-read/out-of-range/run/vtd-state.bin
+            build/io02-block-read/out-of-range/run/vtd-tables.bin
+            build/io02-block-read/out-of-range/run/dma-sq.bin
+            build/io02-block-read/out-of-range/run/dma-cq.bin
+            build/io02-block-read/out-of-range/run/dma-data.bin
+            build/io02-block-read/out-of-range/run/vtd-fsts.bin
+            build/io02-block-read/out-of-range/run/vtd-frcd.bin
+            build/io02-block-read/out-of-range/run/io-sq.bin
+            build/io02-block-read/out-of-range/run/io-cq.bin
+            build/io02-block-read/out-of-range/run/read-data.bin
+          if-no-files-found: error
+          retention-days: 14

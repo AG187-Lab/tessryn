@@ -4,6 +4,10 @@
 #[path = "io02_nvme_namespace.rs"]
 mod namespace;
 
+#[cfg(any(io02_nvme_block_read, test))]
+#[path = "io02_nvme_block_read.rs"]
+mod block_read;
+
 #[cfg(any(io02_nvme_dma_revoke, test))]
 #[path = "io02_nvme_dma_revoke.rs"]
 mod revoke;
@@ -15,10 +19,12 @@ const CQ_IOVA: u64 = 0x0100_1000;
 const DATA_IOVA: u64 = 0x0100_2000;
 const CID: u16 = 0x0037;
 const CONFIGURATION: u32 = 0x0046_0001;
+#[cfg(any(not(io02_nvme_block_read), test))]
 const AQA: u32 = 0x0001_0001;
 const BUS_MASTER: u16 = 4;
 const READY_POLLS: usize = 1024;
 const COMPLETION_POLLS: usize = 1_000_000;
+#[cfg(any(not(io02_nvme_block_read), test))]
 const EXPECTED_FAULT: u64 = 0x8000_0005_0000_0100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,14 +46,16 @@ trait DeviceIo {
     fn set_command(&mut self, value: u16);
     fn read(&mut self, register: Register) -> u32;
     fn write(&mut self, register: Register, value: u32);
+    #[cfg(any(not(io02_nvme_block_read), test))]
     fn completion(&mut self) -> [u32; 4];
     fn fault(&mut self) -> (u32, u64, u64);
     fn payload_valid(&mut self) -> bool;
+    #[cfg(any(not(io02_nvme_block_read), test))]
     fn canary_unchanged(&mut self) -> bool;
 }
 
 #[derive(Debug, PartialEq, Eq)]
-#[cfg(any(not(io02_nvme_dma_revoke), test))]
+#[cfg(any(not(any(io02_nvme_dma_revoke, io02_nvme_block_read)), test))]
 struct Observation {
     cq_status: u16,
     fsts: u32,
@@ -126,6 +134,7 @@ fn queues_match(io: &mut impl DeviceIo, aqa: u32, asq: u64, acq: u64) -> bool {
         && io.read(Register::AcqHigh) == (acq >> 32) as u32
 }
 
+#[cfg(any(not(io02_nvme_block_read), test))]
 fn execute(io: &mut impl DeviceIo, command: u16) -> Result<[u32; 4], &'static str> {
     io.write(Register::Intms, u32::MAX);
     if io.read(Register::Intms) != u32::MAX { return Err("dma-interrupt-mask"); }
@@ -178,7 +187,7 @@ fn stop(io: &mut impl DeviceIo, command: u16) -> Result<(), &'static str> {
     Ok(())
 }
 
-#[cfg(any(not(io02_nvme_dma_revoke), test))]
+#[cfg(any(not(any(io02_nvme_dma_revoke, io02_nvme_block_read)), test))]
 fn cycle(io: &mut impl DeviceIo, denied: bool) -> Result<Observation, &'static str> {
     let command = io.command();
     if command == u16::MAX || command & 6 != 2 || io.read(Register::Cc) != 0
@@ -256,28 +265,33 @@ pub(super) fn run(
         unsafe { ptr::without_provenance_mut::<u32>(asq as usize).add(index).write_volatile(word) };
     }
     core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-    let denied = cfg!(io02_dma_denied);
-    let root = crate::io02_vtd::activate_dma_test(handoff, asq, acq, address, denied)?;
-    let mut device = Hardware { bar, acq, data };
-    #[cfg(io02_nvme_dma_revoke)]
-    { revoke::run(handoff, &mut device, asq, root, address) }
-    #[cfg(not(io02_nvme_dma_revoke))]
+    #[cfg(io02_nvme_block_read)]
+    { block_read::run(handoff, &mut Hardware { bar, acq, data }, asq, address) }
+    #[cfg(not(io02_nvme_block_read))]
     {
-        let _ = root;
-        let observed = cycle(&mut device, denied)?;
-        let mode = if denied { "denied" } else { "allowed" };
-        crate::diagnostics::print(format_args!(
-            "TESSRYN_IO02_DMA_TEST mode={mode} data={address:#018x} cq_status={:#06x} fsts={:#010x} fault_lo={:#018x} fault_hi={:#018x} bme=0\n",
-            observed.cq_status, observed.fsts, observed.fault_lo, observed.fault_hi,
-        ));
-        #[cfg(io02_nvme_namespace)]
+        let denied = cfg!(io02_dma_denied);
+        let root = crate::io02_vtd::activate_dma_test(handoff, asq, acq, address, denied)?;
+        let mut device = Hardware { bar, acq, data };
+        #[cfg(io02_nvme_dma_revoke)]
+        { revoke::run(handoff, &mut device, asq, root, address) }
+        #[cfg(not(io02_nvme_dma_revoke))]
         {
-            // SAFETY: transport shutdown completed; DATA remains image-owned and
-            // retained. Namespace parsing cannot authorize further commands.
-            let geometry = namespace::identify(|index| unsafe { data.add(index).read_volatile() })?;
-            namespace::report(geometry);
+            let _ = root;
+            let observed = cycle(&mut device, denied)?;
+            let mode = if denied { "denied" } else { "allowed" };
+            crate::diagnostics::print(format_args!(
+                "TESSRYN_IO02_DMA_TEST mode={mode} data={address:#018x} cq_status={:#06x} fsts={:#010x} fault_lo={:#018x} fault_hi={:#018x} bme=0\n",
+                observed.cq_status, observed.fsts, observed.fault_lo, observed.fault_hi,
+            ));
+            #[cfg(io02_nvme_namespace)]
+            {
+                // SAFETY: transport shutdown completed; DATA remains image-owned and
+                // retained. Namespace parsing cannot authorize further commands.
+                let geometry = namespace::identify(|index| unsafe { data.add(index).read_volatile() })?;
+                namespace::report(geometry);
+            }
+            Ok(())
         }
-        Ok(())
     }
 }
 
@@ -288,7 +302,8 @@ struct Hardware { bar: u64, acq: u64, data: *mut u8 }
 impl Hardware {
     fn completion_at(&self, slot: usize) -> [u32; 4] {
         let mut entry = [0; 4];
-        // SAFETY: only slots 0 and 1 of the retained, image-owned CQ are used.
+        // SAFETY: callers use only slots admitted by their two/four-entry profile
+        // in the retained, image-owned CQ page.
         let pointer = core::ptr::without_provenance::<u32>(self.acq as usize + slot * 16);
         entry[3] = unsafe { pointer.add(3).read_volatile() };
         if entry[3] & (1 << 16) == 0 { return entry; }
@@ -319,6 +334,7 @@ impl DeviceIo for Hardware {
         // SAFETY: typed offsets restrict writes to this single controller.
         unsafe { core::ptr::without_provenance_mut::<u32>(self.bar as usize + register as usize).write_volatile(value) };
     }
+    #[cfg(any(not(io02_nvme_block_read), test))]
     fn completion(&mut self) -> [u32; 4] {
         self.completion_at(0)
     }
@@ -346,6 +362,7 @@ impl DeviceIo for Hardware {
             })
         }
     }
+    #[cfg(any(not(io02_nvme_block_read), test))]
     fn canary_unchanged(&mut self) -> bool {
         (0..PAGE_BYTES).all(|index| {
             // SAFETY: inspect the entire image-owned page after BME clears.
