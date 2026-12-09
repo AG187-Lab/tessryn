@@ -1,4 +1,12 @@
-//! One namespace-less Identify transfer through the pinned VT-d domain.
+//! One bounded Identify transfer through the pinned VT-d domain.
+
+#[cfg(io02_nvme_namespace)]
+#[path = "io02_nvme_namespace.rs"]
+mod namespace;
+
+#[cfg(any(io02_nvme_dma_revoke, test))]
+#[path = "io02_nvme_dma_revoke.rs"]
+mod revoke;
 
 #[cfg(not(test))]
 const PAGE_BYTES: usize = 4096;
@@ -39,6 +47,7 @@ trait DeviceIo {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+#[cfg(any(not(io02_nvme_dma_revoke), test))]
 struct Observation {
     cq_status: u16,
     fsts: u32,
@@ -50,7 +59,11 @@ fn identify_command() -> [u32; 16] {
     let mut command = [0; 16];
     command[0] = 6 | (u32::from(CID) << 16);
     command[6] = DATA_IOVA as u32;
-    command[10] = 1; // CNS=1, Identify Controller, NSID=0.
+    if cfg!(io02_nvme_namespace) {
+        command[1] = 1; // CNS=0, Identify Namespace, fixed NSID=1.
+    } else {
+        command[10] = 1; // CNS=1, Identify Controller, NSID=0.
+    }
     command
 }
 
@@ -165,6 +178,7 @@ fn stop(io: &mut impl DeviceIo, command: u16) -> Result<(), &'static str> {
     Ok(())
 }
 
+#[cfg(any(not(io02_nvme_dma_revoke), test))]
 fn cycle(io: &mut impl DeviceIo, denied: bool) -> Result<Observation, &'static str> {
     let command = io.command();
     if command == u16::MAX || command & 6 != 2 || io.read(Register::Cc) != 0
@@ -243,18 +257,49 @@ pub(super) fn run(
     }
     core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
     let denied = cfg!(io02_dma_denied);
-    crate::io02_vtd::activate_dma_test(handoff, asq, acq, address, denied)?;
-    let observed = cycle(&mut Hardware { bar, acq, data }, denied)?;
-    let mode = if denied { "denied" } else { "allowed" };
-    crate::diagnostics::print(format_args!(
-        "TESSRYN_IO02_DMA_TEST mode={mode} data={address:#018x} cq_status={:#06x} fsts={:#010x} fault_lo={:#018x} fault_hi={:#018x} bme=0\n",
-        observed.cq_status, observed.fsts, observed.fault_lo, observed.fault_hi,
-    ));
-    Ok(())
+    let root = crate::io02_vtd::activate_dma_test(handoff, asq, acq, address, denied)?;
+    let mut device = Hardware { bar, acq, data };
+    #[cfg(io02_nvme_dma_revoke)]
+    { revoke::run(handoff, &mut device, asq, root, address) }
+    #[cfg(not(io02_nvme_dma_revoke))]
+    {
+        let _ = root;
+        let observed = cycle(&mut device, denied)?;
+        let mode = if denied { "denied" } else { "allowed" };
+        crate::diagnostics::print(format_args!(
+            "TESSRYN_IO02_DMA_TEST mode={mode} data={address:#018x} cq_status={:#06x} fsts={:#010x} fault_lo={:#018x} fault_hi={:#018x} bme=0\n",
+            observed.cq_status, observed.fsts, observed.fault_lo, observed.fault_hi,
+        ));
+        #[cfg(io02_nvme_namespace)]
+        {
+            // SAFETY: transport shutdown completed; DATA remains image-owned and
+            // retained. Namespace parsing cannot authorize further commands.
+            let geometry = namespace::identify(|index| unsafe { data.add(index).read_volatile() })?;
+            namespace::report(geometry);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(not(test))]
 struct Hardware { bar: u64, acq: u64, data: *mut u8 }
+
+#[cfg(not(test))]
+impl Hardware {
+    fn completion_at(&self, slot: usize) -> [u32; 4] {
+        let mut entry = [0; 4];
+        // SAFETY: only slots 0 and 1 of the retained, image-owned CQ are used.
+        let pointer = core::ptr::without_provenance::<u32>(self.acq as usize + slot * 16);
+        entry[3] = unsafe { pointer.add(3).read_volatile() };
+        if entry[3] & (1 << 16) == 0 { return entry; }
+        core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+        for (index, word) in entry[..3].iter_mut().enumerate() {
+            // SAFETY: observe the phase before loading other CQE fields.
+            *word = unsafe { pointer.add(index).read_volatile() };
+        }
+        entry
+    }
+}
 
 #[cfg(not(test))]
 impl DeviceIo for Hardware {
@@ -275,17 +320,7 @@ impl DeviceIo for Hardware {
         unsafe { core::ptr::without_provenance_mut::<u32>(self.bar as usize + register as usize).write_volatile(value) };
     }
     fn completion(&mut self) -> [u32; 4] {
-        let mut entry = [0; 4];
-        // SAFETY: the aligned CQ page remains image-owned. The pinned model
-        // writes the phase-bearing final dword after the other CQE fields.
-        entry[3] = unsafe { core::ptr::without_provenance::<u32>(self.acq as usize).add(3).read_volatile() };
-        if entry[3] & (1 << 16) == 0 { return entry; }
-        core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
-        for (index, word) in entry[..3].iter_mut().enumerate() {
-            // SAFETY: phase was observed before loading the other CQE fields.
-            *word = unsafe { core::ptr::without_provenance::<u32>(self.acq as usize).add(index).read_volatile() };
-        }
-        entry
+        self.completion_at(0)
     }
     fn fault(&mut self) -> (u32, u64, u64) {
         // SAFETY: the fixed remapper page was admitted and mapped by activation.
@@ -296,11 +331,20 @@ impl DeviceIo for Hardware {
         }
     }
     fn payload_valid(&mut self) -> bool {
-        let expected: &[u8; 24] = b"\x36\x1b\xf4\x1aTESSRYN-PCI         ";
-        expected.iter().enumerate().all(|(index, expected)| {
-            // SAFETY: DATA remains image-owned and has one 4 KiB DMA mapping.
-            unsafe { self.data.add(index).read_volatile() == *expected }
-        })
+        #[cfg(io02_nvme_namespace)]
+        {
+            // SAFETY: inspect the retained response page only after BME clears.
+            return namespace::identify(|index| unsafe { self.data.add(index).read_volatile() })
+                .is_ok_and(|geometry| geometry.is_none() == cfg!(io02_namespace_absent));
+        }
+        #[cfg(not(io02_nvme_namespace))]
+        {
+            let expected: &[u8; 24] = b"\x36\x1b\xf4\x1aTESSRYN-PCI         ";
+            expected.iter().enumerate().all(|(index, expected)| {
+                // SAFETY: DATA remains image-owned and has one 4 KiB DMA mapping.
+                unsafe { self.data.add(index).read_volatile() == *expected }
+            })
+        }
     }
     fn canary_unchanged(&mut self) -> bool {
         (0..PAGE_BYTES).all(|index| {
@@ -315,11 +359,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn identify_has_one_command_and_no_namespace_or_extra_pointers() {
+    fn identify_has_one_command_with_only_the_selected_identity_and_one_pointer() {
         let mut expected = [0; 16];
         expected[0] = 0x0037_0006;
         expected[6] = 0x0100_2000;
-        expected[10] = 1;
+        if cfg!(io02_nvme_namespace) {
+            expected[1] = 1;
+        } else {
+            expected[10] = 1;
+        }
         assert_eq!(identify_command(), expected);
     }
 
@@ -342,6 +390,7 @@ mod tests {
         denied: bool,
         timeout: bool,
         corrupt_canary: bool,
+        corrupt_payload: bool,
         corrupt_fault: bool,
         stall_enable: bool,
         transitions: Vec<(Register, u32, u16)>,
@@ -349,7 +398,7 @@ mod tests {
     impl Fake {
         fn new(denied: bool) -> Self {
             Self { command: 0x402, registers: [0; 9], completion: [0; 4],
-                   fault: (0, 0, 0), denied, timeout: false, corrupt_canary: false,
+                   fault: (0, 0, 0), denied, timeout: false, corrupt_canary: false, corrupt_payload: false,
                    corrupt_fault: false, stall_enable: false, transitions: Vec::new() }
         }
         fn index(register: Register) -> usize {
@@ -381,7 +430,7 @@ mod tests {
         }
         fn completion(&mut self) -> [u32; 4] { self.completion }
         fn fault(&mut self) -> (u32, u64, u64) { self.fault }
-        fn payload_valid(&mut self) -> bool { !self.denied }
+        fn payload_valid(&mut self) -> bool { !self.denied && !self.corrupt_payload }
         fn canary_unchanged(&mut self) -> bool { self.denied && !self.corrupt_canary }
     }
 
@@ -405,6 +454,17 @@ mod tests {
         assert_eq!(cycle(&mut io, false), Err("dma-completion-timeout"));
         assert_eq!(io.command, 0x402);
         assert_eq!(io.registers[1..8], [0; 7]);
+    }
+
+    #[test]
+    fn malformed_allowed_payload_is_rejected_after_bus_master_and_queues_stop() {
+        let mut io = Fake::new(false);
+        io.corrupt_payload = true;
+        assert_eq!(cycle(&mut io, false), Err("dma-allowed-evidence"));
+        assert_eq!(io.command, 0x402);
+        assert_eq!(io.registers[1..8], [0; 7]);
+        let bell = io.transitions.iter().position(|row| row.0 == Register::SqTail).unwrap();
+        assert!(io.transitions[bell + 1..].iter().all(|row| row.2 & BUS_MASTER == 0));
     }
 
     #[test]

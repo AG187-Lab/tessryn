@@ -85,7 +85,8 @@ def expected_stderr(data: int) -> bytes:
     ).encode("ascii")
 
 
-def verify_dma_test(serial: bytes, stderr: bytes, pci, case: str, snapshots: dict) -> dict:
+def verify_dma_transport(serial: bytes, stderr: bytes, pci, case: str, snapshots: dict, *,
+                         identify_namespace: bool = False) -> dict:
     admin_serial, fields = witness(serial, case)
     expected = expected_stderr(fields["data"]) if case == "denied" else b""
     require_evidence(stderr == expected, "unexpected emulator diagnostics for the DMA transfer")
@@ -111,13 +112,16 @@ def verify_dma_test(serial: bytes, stderr: bytes, pci, case: str, snapshots: dic
     sq = bytearray(PAGE_BYTES)
     struct.pack_into("<I", sq, 0, 0x0037_0006)
     struct.pack_into("<Q", sq, 24, DATA_IOVA)
-    struct.pack_into("<I", sq, 40, 1)
+    struct.pack_into("<I", sq, 4, 1 if identify_namespace else 0)
+    struct.pack_into("<I", sq, 40, 0 if identify_namespace else 1)
     cq = struct.pack("<IIHHHH", 0, 0, 1, 0, 0x37, fields["cq_status"]) + bytes(PAGE_BYTES - 16)
     require_evidence(snapshots.get(SQ_FILE) == sq and snapshots.get(CQ_FILE) == cq,
                      "paused command or completion bytes differ from the single Identify transfer")
     data = snapshots.get(DATA_FILE)
     require_evidence(type(data) is bytes and len(data) == PAGE_BYTES, "missing complete DMA response page")
-    if case == "denied":
+    if identify_namespace:
+        require_evidence(case == "allowed", "namespace discovery must use the writable DMA mapping")
+    elif case == "denied":
         require_evidence(data == b"\xa5" * PAGE_BYTES, "denied DMA changed the response canary")
     else:
         require_evidence(data[:4] == struct.pack("<HH", 0x1B36, 0x1AF4)
@@ -126,3 +130,7 @@ def verify_dma_test(serial: bytes, stderr: bytes, pci, case: str, snapshots: dic
                          and data[64:72] == b"11.1.2".ljust(8, b" "),
                          "allowed DMA response differs from the pinned Identify Controller fields")
     return {**base, "nvme_dma_test": {"mode": case, **fields, "bme": 0, "dma_attempted": True}}
+
+
+def verify_dma_test(serial: bytes, stderr: bytes, pci, case: str, snapshots: dict) -> dict:
+    return verify_dma_transport(serial, stderr, pci, case, snapshots)

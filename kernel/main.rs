@@ -23,6 +23,16 @@ compile_error!("the NVMe DMA isolation experiment requires the separate admin qu
 compile_error!("the NVMe DMA transfer test requires the separate VT-d image");
 #[cfg(all(io02_dma_denied, not(io02_nvme_dma_test)))]
 compile_error!("the denied DMA arm requires the separate NVMe transfer test");
+#[cfg(all(io02_nvme_namespace, any(not(io02_nvme_dma_test), io02_dma_denied)))]
+compile_error!("namespace discovery requires the writable separate NVMe transfer image");
+#[cfg(all(io02_nvme_namespace, io02_nvme_dma_revoke))]
+compile_error!("namespace discovery and DMA revocation require separate images");
+#[cfg(all(io02_namespace_absent, not(io02_nvme_namespace)))]
+compile_error!("the absent namespace arm requires the separate namespace discovery image");
+#[cfg(all(io02_nvme_dma_revoke, any(not(io02_nvme_dma_test), io02_dma_denied)))]
+compile_error!("DMA mapping revocation requires its separate initially allowed transfer image");
+#[cfg(all(io02_dma_revoked, not(io02_nvme_dma_revoke)))]
+compile_error!("the revoked DMA arm requires the separate mapping revocation image");
 #[cfg(all(io01_pci, any(not(k01_emulator), not(k01_case = "normal"), k01_aws,
     k01_high_handoff, k02_native, k02_matrix, k02_region_service, k03_timer,
     k03_smp, k03_smp_user, k03_smp_budget, native_benchmarks, smp_benchmarks)))]
@@ -47,6 +57,8 @@ compile_error!("SMP budgets require the separate SMP user execution profile");
 #[cfg(all(k03_smp_workload, any(not(k03_smp_user), k03_smp_budget,
     smp_case = "missing_ap", not(smp_user_case = "rendezvous"))))]
 compile_error!("scheduled workload requires the separate SMP user rendezvous image");
+#[cfg(all(k03_smp_workload_media, not(k03_smp_workload)))]
+compile_error!("the media selector requires the scheduled workload image");
 #[cfg(all(k03_smp_user, not(k03_smp)))]
 compile_error!("SMP user execution requires the separate SMP emulator profile");
 #[cfg(all(k03_smp, any(not(k01_emulator), k01_aws, k02_native, native_benchmarks, k03_timer)))]
