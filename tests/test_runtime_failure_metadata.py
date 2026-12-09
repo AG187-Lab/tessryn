@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from tools import summarize_runtime_failure as failure
+from tools.check_k03_timer_host import normalized_commands
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -105,6 +106,58 @@ class RuntimeFailureMetadataTests(unittest.TestCase):
         self.assertEqual(value["stage_receipt"]["status"], "timeout")
         self.assertIsNone(value["stage_receipt"]["returncode"])
         self.assertEqual(value["preemption_repeats"]["2"]["cases"]["deadline"]["status"], "unavailable")
+        self.assert_no_private_text(value)
+
+    def test_both_repeats_keep_independent_case_build_and_host_metadata(self):
+        self.seed_failure()
+        expected = {}
+        for repeat in (1, 2):
+            prefix = f"preemption/repeat-{repeat}"
+            for case in ("preemption", "budget", "deadline", "forged_irq"):
+                failed = repeat == 2 and case == "deadline"
+                self.write_json(f"{prefix}/{case}/result.json", {
+                    "status": "fail" if failed else "pass", "reason": SECRET,
+                    "execution": {"status": "completed", "returncode": 35 if failed else 33},
+                })
+                for stream in ("stdout", "stderr"):
+                    path = self.write_bytes(f"{prefix}/{case}/{stream}.log",
+                                            f"{SECRET} repeat {repeat} {case} {stream}\n".encode())
+                    expected[repeat, "cases", case, stream] = path
+            for build in ("a", "b"):
+                receipts = []
+                for role in ("core", "scheduler", "preemption", "budget", "deadline", "forged_irq"):
+                    receipts.append({"role": role, "status": "completed", "returncode": 0,
+                                     "reason": SECRET, "stdout": {"path": SECRET}})
+                    logs = f"{prefix}/{build}" + ("" if role in ("core", "scheduler") else f"/{role}")
+                    for stream in ("stdout", "stderr"):
+                        path = self.write_bytes(f"{logs}/{role}-{stream}.log",
+                                                f"{SECRET} repeat {repeat} {build} {role} {stream}\n".encode())
+                        expected[repeat, build, role, stream] = path
+                self.write_json(f"{prefix}/{build}/manifest.json", {"compile": receipts})
+            receipts = []
+            for role in normalized_commands():
+                receipts.append({"role": role, "status": "completed", "returncode": 0, "reason": SECRET})
+                for stream in ("stdout", "stderr"):
+                    path = self.write_bytes(f"{prefix}/host/{role}-{stream}.log",
+                                            f"{SECRET} repeat {repeat} host {role} {stream}\n".encode())
+                    expected[repeat, "host", role, stream] = path
+            self.write_json(f"{prefix}/host/result.json", {"receipts": receipts})
+
+        value = failure.summarize(self.root)
+
+        self.assertEqual(value["status"], "failed")
+        self.assertEqual(value["failure_stage"], STAGE)
+        self.assertEqual(set(value["preemption_repeats"]), {"1", "2"})
+        for (repeat, group, role, stream), path in expected.items():
+            packet = value["preemption_repeats"][str(repeat)]
+            row = packet[group][role] if group in ("cases", "host") else packet["builds"][group][role]
+            failed = repeat == 2 and group == "cases" and role == "deadline"
+            with self.subTest(repeat=repeat, group=group, role=role, stream=stream):
+                self.assertEqual(row["status"], "completed")
+                self.assertEqual(row["returncode"], (35 if failed else 33) if group == "cases" else 0)
+                if group == "cases":
+                    self.assertEqual(row["capture_status"], "fail" if failed else "pass")
+                self.assert_log_matches(row[stream], path)
         self.assert_no_private_text(value)
 
     def test_unknown_or_malformed_stage_cannot_select_paths_or_publish_text(self):
