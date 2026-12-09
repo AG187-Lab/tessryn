@@ -23,6 +23,10 @@ compile_error!("the NVMe DMA isolation experiment requires the separate admin qu
 compile_error!("the NVMe DMA transfer test requires the separate VT-d image");
 #[cfg(all(io02_dma_denied, not(io02_nvme_dma_test)))]
 compile_error!("the denied DMA arm requires the separate NVMe transfer test");
+#[cfg(all(io02_nvme_namespace, any(not(io02_nvme_dma_test), io02_dma_denied)))]
+compile_error!("namespace discovery requires the writable separate NVMe transfer image");
+#[cfg(all(io02_namespace_absent, not(io02_nvme_namespace)))]
+compile_error!("the absent namespace arm requires the separate namespace discovery image");
 #[cfg(all(io01_pci, any(not(k01_emulator), not(k01_case = "normal"), k01_aws,
     k01_high_handoff, k02_native, k02_matrix, k02_region_service, k03_timer,
     k03_smp, k03_smp_user, k03_smp_budget, native_benchmarks, smp_benchmarks)))]
