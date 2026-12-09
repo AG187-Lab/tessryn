@@ -77,6 +77,14 @@ publishes them only after the original AP stop is acknowledged and stable.
 
 ## Clock, statistics and evidence
 
+On CI failure, `tools/summarize_runtime_failure.py` publishes the registered
+stage label, bounded process status and exit code, and retained log sizes and
+SHA-256 digests for both timer repeats. Missing or malformed inputs have an
+explicit unavailable status. The artifact preserves the failed outcome and
+keeps the raw diagnostics private. Its metadata can distinguish a guest exit
+from an outer timeout and match a known trace digest when those records exist.
+The fixed metadata alone cannot identify a failed trace invariant.
+
 The profiles use the checked QEMU q35 HPET period of 10,000,000 femtoseconds. Raw
 HPET ticks remain primary; multiplication by 10 yields emulator virtual
 nanoseconds. That conversion supplies neither a physical oscillator calibration
@@ -103,6 +111,36 @@ as host code. A standalone offline replay establishes consistency, not independe
 execution authentication. Successful CI artifacts use an explicit allowlist;
 raw failed host messages remain private while fixed failure metadata and hashes
 can be published.
+
+## Diagnose a failed repeat
+
+Use `gh run view RUN_ID --attempt ATTEMPT` to establish the exact source revision,
+attempt and failed step. Download only the
+`runtime-benchmark-fixed-failure-metadata` artifact to a private directory outside
+the checkout. Attempt numbers describe workflow attempts; `preemption_repeats`
+keys `1` and `2` describe the two captures within one attempt.
+
+For `tessryn-runtime-ci-failure/v2`, first read `failure_stage` and
+`stage_receipt`, then compare `preemption_repeats["1"]` and `["2"]`. Each repeat
+retains separate `builds`, `host` and `cases` metadata. For a failure at
+`preemption-2-deadline`, inspect the second repeat's `cases.deadline` and keep the
+first repeat's result as a separate observation.
+
+| Retained metadata | What it establishes |
+| --- | --- |
+| Outer `stage_receipt.status: timeout` | The stage owner reached its deadline; nested execution evidence may be unavailable. |
+| Outer `completed` with nonzero code | The stage process returned failure; its code is separate from the nested guest code. |
+| Case `status: completed`, code other than `33` | The emulator process completed with an unexpected exit code. |
+| Case `capture_status: fail`, `status: completed`, code `33` | The adapter rejected after execution; subsequent input-binding checks or trace verification may have rejected. |
+| `unavailable` status or null code/hash/size | The bounded input was absent, malformed or unreadable; it does not establish whether execution occurred. |
+
+`registration_sha256` hashes the retained registration bytes rather than trusting
+the claimed digest in `result.json`. Log hashes and byte counts identify retained
+bytes and can be compared privately with a known trace; they do not explain an
+invariant failure. Keep raw logs and private exception records out of PRs and
+uploaded artifacts. The earlier `v1` failure artifact contains only fixed failure
+and qualification flags, so it cannot establish a child status, code or trace
+identity. A later successful workflow attempt does not diagnose the earlier one.
 
 ## Run and next gate
 
