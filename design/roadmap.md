@@ -21,7 +21,7 @@ The implementation backlog is [planning/backlog.json](../planning/backlog.json).
 
 ## Current progress
 
-December 8, 2026. This snapshot covers implementation merged through [`8d41a91`](https://github.com/AG187-Lab/tessryn/commit/8d41a9119cfddcf3f331df8158e1219fc3344719). All 19 GitHub checks passed on each of the three successive main revisions for [fault accounting](https://github.com/AG187-Lab/tessryn/pull/75), [runtime failure metadata](https://github.com/AG187-Lab/tessryn/pull/81) and [DMA revocation](https://github.com/AG187-Lab/tessryn/pull/82).
+December 8, 2026. This snapshot covers implementation merged through [`cc7948a`](https://github.com/AG187-Lab/tessryn/commit/cc7948ae1d46e3853e4058049b5d0b19ec3309ee). All 19 GitHub checks passed on each of the three successive main revisions for [fault accounting](https://github.com/AG187-Lab/tessryn/pull/75), [runtime failure metadata](https://github.com/AG187-Lab/tessryn/pull/81) and [DMA revocation](https://github.com/AG187-Lab/tessryn/pull/82). The boot-media selector and campaign intake each passed 20 checks at their final PR revisions. [Selector #78](https://github.com/AG187-Lab/tessryn/pull/78) · [Campaign intake #79](https://github.com/AG187-Lab/tessryn/pull/79)
 
 | Work | What has run | Remaining gate |
 | --- | --- | --- |
@@ -38,9 +38,9 @@ The runtime workflows now publish fixed status, exit-code and log-digest metadat
 
 On the final revocation PR revision, a separate timer job timed out during pinned toolchain setup before guest execution. Its unchanged retry passed. The Linux DMA workflow independently captured and replayed both the retained and revoked cases, and review verified all 82 published files. [Setup timeout](https://github.com/AG187-Lab/tessryn/actions/runs/48208245486/attempts/1) · [Timer retry](https://github.com/AG187-Lab/tessryn/actions/runs/48208245486/attempts/2) · [DMA verification](https://github.com/AG187-Lab/tessryn/actions/runs/48208245399/job/147977541591)
 
-### Work in review and physical readiness
+### Boot media, physical readiness and work in review
 
-The UEFI media change selects the workload at boot. The stacked campaign change assigns seven ISO selections to 13 slots and binds each attempt's console bytes and outcome to its assigned ISO and slot. Two earlier local overload rehearsals stopped at `workload-arm-window` and `workload-late-retirement`. Their failed captures remain part of the record alongside successful QEMU rehearsals. [UEFI selection and rehearsal history #78](https://github.com/AG187-Lab/tessryn/pull/78) · [Media and offline capture intake #79](https://github.com/AG187-Lab/tessryn/pull/79)
+The kernel can read the workload selector from UEFI media. The Linux QEMU rehearsal verified three workload selections and five rejection cases. The campaign tooling binds seven ISO selections to 13 planned boot slots and preserves each submitted console capture and declared outcome against its assigned slot. It verifies one attempt at a time. Campaign-wide order, freshness and retry policy require separate verification. Two earlier local overload rehearsals stopped at `workload-arm-window` and `workload-late-retirement`. Their failed captures remain part of the record alongside successful QEMU rehearsals. [UEFI rehearsal and failure history](https://github.com/AG187-Lab/tessryn/pull/78) · [Capture intake and limits](physical-percpu-comparison.md#offline-capture-intake)
 
 The namespace discovery draft verified one read-only, 8 MiB emulated namespace with 512-byte logical blocks and the expected response when it was absent. Both local QEMU captures passed replay. Namespace data reads and writes still require separate implementation and evidence. [Discovery #84](https://github.com/AG187-Lab/tessryn/pull/84)
 

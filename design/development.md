@@ -63,7 +63,7 @@ The [native scheduled-admission experiment](k03-native-arrivals.md) uses the
 BSP as a policy coordinator and one AP as a CPL3 worker. It pairs the same
 three scheduled workloads at quanta 4 and 16 with a separate cancellation
 and completion test. Its replay preserves offer delay, ready-queue wait,
-timer handling and exact retirement charges in QEMU virtual time.
+timer handling and exact retirement charges in QEMU virtual time. UEFI media can now select the workload at boot. The [physical comparison guide](physical-percpu-comparison.md) describes the seven media selections, 13 planned slots and offline intake for each attempt.
 
 Storage work has progressed from [PCI discovery](io01-pci-discovery.md) through [allowed and denied DMA](io02-nvme-dma-test.md) to [mapping revocation after a completed NVMe transfer](io02-nvme-dma-revocation.md). The remaining storage gates include namespace I/O, persistence and installation. For active reviews, the physical boot count and prerequisites, see the [current roadmap](roadmap.md#current-progress).
 

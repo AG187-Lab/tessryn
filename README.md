@@ -10,7 +10,7 @@ Tessryn can revoke a controller's DMA access to a page after a completed NVMe Id
 
 On two emulated CPUs, the kernel charges a faulting task for its execution and preserves the running peer's reservation until the peer stops. A separate one-worker workload passed 13 QEMU boots covering scheduled arrivals and cancellation. Physical timing and inference performance still require qualified hardware. [Fault accounting](https://github.com/AG187-Lab/tessryn/pull/75) · [Scheduled workload results](design/k03-native-arrivals.md#verified-qemu-comparison)
 
-The comparison of scheduling quanta 4 and 16 has completed **0 of 13 physical boots**. It requires an identified machine, confirmed boot and recovery access, a working physical runtime, console capture and calibrated clocks. Further AWS trials remain on hold. [Current evidence and outstanding work](design/roadmap.md#current-progress)
+The UEFI selector passed eight optical-media controls in QEMU. The [campaign tool](design/physical-percpu-comparison.md#offline-capture-intake) binds console captures to their assigned ISO and boot slot. The comparison of scheduling quanta 4 and 16 has completed **0 of 13 physical boots**. It requires an identified machine, confirmed boot and recovery access, a working physical runtime, console capture and calibrated clocks. Further AWS trials remain on hold. [Current evidence and outstanding work](design/roadmap.md#current-progress)
 
 ## The first product milestone
 
