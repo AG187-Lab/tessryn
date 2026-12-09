@@ -7,7 +7,7 @@ The public [Tessryn development Project](https://github.com/orgs/AG187-Lab/proje
 The initial backlog designated G01 and G03 as prerequisite-free P0 tasks with the `phase:Now` label. That planning graph does not establish their current execution state:
 
 - [G01: Qualify the first stable-node and native notebook platforms](https://github.com/AG187-Lab/tessryn/issues/1) remains open. [PR #52](https://github.com/AG187-Lab/tessryn/pull/52) landed its inventory tooling and [qualification packet](platform-qualification.md); exact physical records, access/artifact constraints and the initial engineering-target decision remain qualification work. Fixtures and virtual reference inventory do not replace those gates.
-- [G03: Establish reproducible builds and independent evaluation tooling](https://github.com/AG187-Lab/tessryn/issues/2) is complete through [PR #51](https://github.com/AG187-Lab/tessryn/pull/51). Its [tooling foundation](build-and-evaluation.md) provides pinned builds, provenance, bounded evaluation and evidence formats; numerical/model and performance observations remain unavailable.
+- [G03: Establish reproducible builds and independent evaluation tooling](https://github.com/AG187-Lab/tessryn/issues/2) is complete through [PR #51](https://github.com/AG187-Lab/tessryn/pull/51). Its [tooling foundation](build-and-evaluation.md) provides pinned builds, provenance, bounded evaluation and evidence formats; the fixture records zero performance samples. Later [runtime experiments](runtime-benchmarks.md) report separate QEMU observations.
 
 Select an open task using its live state, prerequisites and acceptance evidence.
 G01's independent physical inventory/access lane remains available; claim an
@@ -38,14 +38,12 @@ The [single-CPU timer integration](k03-timer-preemption.md) now implements HPET
 preemption and actual-time budget/deadline enforcement for the two image-bound
 programs. Its [clean evidence](../evidence/k03-timer/README.md) records four accepted boots,
 69 actual traps, matching 14-artifact twins, 90 focused host checks, 697 Python
-tests and passing regressions. Physical clocks, shared SMP scheduling, contention and general
-idle/wakeup remain separate gates. [Issue #6](https://github.com/AG187-Lab/tessryn/issues/6)
+tests and passing regressions. The two-CPU profiles below extend this work. Physical clock qualification and general idle/wakeup remain open. [Issue #6](https://github.com/AG187-Lab/tessryn/issues/6)
 remains open and dependent on K02. The [host benchmark harness](kernel-benchmarks.md)
 is merged. The separate [in-kernel benchmark experiment](native-kernel-benchmarks.md)
 executes 13 fixed cases and 208 raw-counter samples under single-CPU QEMU;
 [PR #63](https://github.com/AG187-Lab/tessryn/pull/63) records its implementation
-and source-bound review evidence. Hardware latency, native scheduling and
-inference performance remain unqualified.
+and source-bound review evidence. Physical latency and inference performance remain unqualified.
 
 The [two-CPU bootstrap](k03-smp-bootstrap.md) supplies original INIT/SIPI and
 private AP supervisor state. The separate [two-CPU CPL3 profile](k03-smp-user.md)
@@ -66,6 +64,8 @@ BSP as a policy coordinator and one AP as a CPL3 worker. It pairs the same
 three scheduled workloads at quanta 4 and 16 with a separate cancellation
 and completion test. Its replay preserves offer delay, ready-queue wait,
 timer handling and exact retirement charges in QEMU virtual time.
+
+Storage work has progressed from [PCI discovery](io01-pci-discovery.md) to one [NVMe Identify command with allowed and denied DMA](io02-nvme-dma-test.md). The remaining storage gates include namespace I/O, persistence and installation. For active reviews, the physical boot count and prerequisites, see the [current roadmap](roadmap.md#current-progress).
 
 [Physical hardware requirements](hardware-intake.md) are ready through
 [PR #64](https://github.com/AG187-Lab/tessryn/pull/64). No server has been rented or

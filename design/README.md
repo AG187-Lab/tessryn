@@ -37,6 +37,7 @@ These documents record research, architectural decisions, implementation gates a
 | [IO02 NVMe admin queues](io02-nvme-admin-queues.md) | QEMU admin queue setup and teardown with bus mastering disabled |
 | [IO01/IO02 NVMe VT-d setup](io02-nvme-vtd.md) | QEMU requester-domain activation and translation-capability refusal |
 | [NVMe allowed and denied DMA](io02-nvme-dma-test.md) | One controller Identify transfer with a writable or protected response page |
+| [NVMe DMA mapping revocation](io02-nvme-dma-revocation.md) | Direct before/after evidence for mapping removal after a completed transfer |
 | [Evaluation evidence](evaluation-evidence.md) | Schemas, preregistration, holdouts and measurement rules |
 | [Research](research.md) | Dated primary sources, applicability and open questions |
 | [Review findings](review.md) | Adversarial findings and their resolutions |
@@ -65,7 +66,9 @@ The [resumable region service](k02-region-service.md) adds three source-bound,
 cooperative two-program executions with [clean evidence](../evidence/k02-region-service/README.md).
 The [in-kernel benchmark experiment](native-kernel-benchmarks.md) separately
 executes 13 fixed cases and 208 raw TSC samples with retained capture bindings.
-Physical hardware, full native isolation, native device drivers, GPU execution,
-Thunderbolt, inference and distributed performance remain unqualified. See the
-[roadmap](roadmap.md) for observed progress and remaining gates; historical
-evidence retains its original date and scope.
+The [shared-budget profile](k03-smp-budget.md) exercises two emulated CPUs, and
+the [scheduled workload](k03-native-arrivals.md) tests cancellation on one
+user-mode worker. The kernel can also [identify an emulated NVMe controller
+through VT-d](io02-nvme-dma-test.md). The [roadmap](roadmap.md#current-progress)
+tracks open reviews, physical storage and platform qualification, and the
+remaining steps toward GPU execution and distributed inference.

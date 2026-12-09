@@ -4,6 +4,10 @@
 #[path = "io02_nvme_namespace.rs"]
 mod namespace;
 
+#[cfg(any(io02_nvme_dma_revoke, test))]
+#[path = "io02_nvme_dma_revoke.rs"]
+mod revoke;
+
 #[cfg(not(test))]
 const PAGE_BYTES: usize = 4096;
 const SQ_IOVA: u64 = 0x0100_0000;
@@ -43,6 +47,7 @@ trait DeviceIo {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+#[cfg(any(not(io02_nvme_dma_revoke), test))]
 struct Observation {
     cq_status: u16,
     fsts: u32,
@@ -173,6 +178,7 @@ fn stop(io: &mut impl DeviceIo, command: u16) -> Result<(), &'static str> {
     Ok(())
 }
 
+#[cfg(any(not(io02_nvme_dma_revoke), test))]
 fn cycle(io: &mut impl DeviceIo, denied: bool) -> Result<Observation, &'static str> {
     let command = io.command();
     if command == u16::MAX || command & 6 != 2 || io.read(Register::Cc) != 0
@@ -251,25 +257,49 @@ pub(super) fn run(
     }
     core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
     let denied = cfg!(io02_dma_denied);
-    crate::io02_vtd::activate_dma_test(handoff, asq, acq, address, denied)?;
-    let observed = cycle(&mut Hardware { bar, acq, data }, denied)?;
-    let mode = if denied { "denied" } else { "allowed" };
-    crate::diagnostics::print(format_args!(
-        "TESSRYN_IO02_DMA_TEST mode={mode} data={address:#018x} cq_status={:#06x} fsts={:#010x} fault_lo={:#018x} fault_hi={:#018x} bme=0\n",
-        observed.cq_status, observed.fsts, observed.fault_lo, observed.fault_hi,
-    ));
-    #[cfg(io02_nvme_namespace)]
+    let root = crate::io02_vtd::activate_dma_test(handoff, asq, acq, address, denied)?;
+    let mut device = Hardware { bar, acq, data };
+    #[cfg(io02_nvme_dma_revoke)]
+    { revoke::run(handoff, &mut device, asq, root, address) }
+    #[cfg(not(io02_nvme_dma_revoke))]
     {
-        // SAFETY: transport shutdown completed; DATA remains image-owned and
-        // retained. Namespace parsing cannot authorize further commands.
-        let geometry = namespace::identify(|index| unsafe { data.add(index).read_volatile() })?;
-        namespace::report(geometry);
+        let _ = root;
+        let observed = cycle(&mut device, denied)?;
+        let mode = if denied { "denied" } else { "allowed" };
+        crate::diagnostics::print(format_args!(
+            "TESSRYN_IO02_DMA_TEST mode={mode} data={address:#018x} cq_status={:#06x} fsts={:#010x} fault_lo={:#018x} fault_hi={:#018x} bme=0\n",
+            observed.cq_status, observed.fsts, observed.fault_lo, observed.fault_hi,
+        ));
+        #[cfg(io02_nvme_namespace)]
+        {
+            // SAFETY: transport shutdown completed; DATA remains image-owned and
+            // retained. Namespace parsing cannot authorize further commands.
+            let geometry = namespace::identify(|index| unsafe { data.add(index).read_volatile() })?;
+            namespace::report(geometry);
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 #[cfg(not(test))]
 struct Hardware { bar: u64, acq: u64, data: *mut u8 }
+
+#[cfg(not(test))]
+impl Hardware {
+    fn completion_at(&self, slot: usize) -> [u32; 4] {
+        let mut entry = [0; 4];
+        // SAFETY: only slots 0 and 1 of the retained, image-owned CQ are used.
+        let pointer = core::ptr::without_provenance::<u32>(self.acq as usize + slot * 16);
+        entry[3] = unsafe { pointer.add(3).read_volatile() };
+        if entry[3] & (1 << 16) == 0 { return entry; }
+        core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+        for (index, word) in entry[..3].iter_mut().enumerate() {
+            // SAFETY: observe the phase before loading other CQE fields.
+            *word = unsafe { pointer.add(index).read_volatile() };
+        }
+        entry
+    }
+}
 
 #[cfg(not(test))]
 impl DeviceIo for Hardware {
@@ -290,17 +320,7 @@ impl DeviceIo for Hardware {
         unsafe { core::ptr::without_provenance_mut::<u32>(self.bar as usize + register as usize).write_volatile(value) };
     }
     fn completion(&mut self) -> [u32; 4] {
-        let mut entry = [0; 4];
-        // SAFETY: the aligned CQ page remains image-owned. The pinned model
-        // writes the phase-bearing final dword after the other CQE fields.
-        entry[3] = unsafe { core::ptr::without_provenance::<u32>(self.acq as usize).add(3).read_volatile() };
-        if entry[3] & (1 << 16) == 0 { return entry; }
-        core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
-        for (index, word) in entry[..3].iter_mut().enumerate() {
-            // SAFETY: phase was observed before loading the other CQE fields.
-            *word = unsafe { core::ptr::without_provenance::<u32>(self.acq as usize).add(index).read_volatile() };
-        }
-        entry
+        self.completion_at(0)
     }
     fn fault(&mut self) -> (u32, u64, u64) {
         // SAFETY: the fixed remapper page was admitted and mapped by activation.
