@@ -1,0 +1,13 @@
+{
+  "format": "tessryn-physical-percpu-registration/v1",
+  "source_profile_sha256": "940916c8f90de732bfff6848dcf43e806c6b1efda53f67704a752fd32f4e1cbe",
+  "target": null,
+  "runtime": null,
+  "prerequisites": {
+    "owner_approval": null,
+    "platform_admission": null,
+    "recovery_rehearsal": null,
+    "native_preflight": null,
+    "clock_calibration": null
+  }
+}

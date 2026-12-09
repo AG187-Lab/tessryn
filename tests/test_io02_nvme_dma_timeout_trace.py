@@ -12,6 +12,8 @@ from unittest.mock import patch
 
 from test_io02_nvme_dma_revoke_trace import serial as revoke_serial, snapshots as revoke_snapshots
 from test_io02_nvme_dma_test_trace import DATA
+from test_io02_nvme_namespace_trace import (observe as namespace_observe, serial as namespace_serial,
+                                             snapshots as namespace_snapshots, transcript as namespace_transcript)
 from test_io02_nvme_trace import pci_fixture, wire
 from tools import io02_nvme_dma_revoke_trace as revoke
 from tools import io02_nvme_dma_timeout_trace as trace
@@ -116,7 +118,8 @@ class DmaTimeoutTraceTests(unittest.TestCase):
         malformed = (b"".join(lines[:-2] + lines[-1:]), serial() + b"extra\n", serial() + serial(),
                      b"".join(lines[:-3] + [lines[-2], lines[-3], lines[-1]]),
                      serial().replace(trace.CONTAINMENT_RECORD, trace.CONTAINMENT_RECORD + b" extra=1"),
-                     b"TESSRYN_IO02_DMA_REVOKE_FAIL reason=unexpected\n" + serial())
+                     b"TESSRYN_IO02_DMA_REVOKE_FAIL reason=unexpected\n" + serial(),
+                     b"TESSRYN_IO02_NAMESPACE_FAIL reason=unexpected\n" + serial())
         for data in malformed:
             with self.subTest(data=data[-200:]), self.assertRaises(ValueError):
                 observe(data=data, received=received, sent=sent)
@@ -225,6 +228,55 @@ class DmaTimeoutTraceTests(unittest.TestCase):
             (out / "result.json").write_text(json.dumps(changed))
             with self.assertRaises(ValueError):
                 runner.verify_result(out / "unused", out, trace.CASE, nvme_dma_timeout=True)
+
+
+class NamespaceTimeoutIntegrationTests(unittest.TestCase):
+    def test_namespace_and_timeout_flags_cannot_be_combined_or_bypass_profile_dispatch(self):
+        mixed = {"nvme_namespace": True, "nvme_dma_timeout": True}
+        for case in (trace.CASE, "present", "absent"):
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                builder.case_flags(False, case=case, **mixed)
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                runner.qemu_command(case, **mixed)
+        with self.assertRaises(ValueError):
+            runner.profile_cases(**mixed)
+        data = serial(); received, sent = transcript(data)
+        # A fully valid timeout packet must not let timeout's dispatch priority
+        # silently accept the simultaneously selected namespace profile.
+        with self.assertRaises(ValueError):
+            runner.observations(trace.CASE, data, b"", wire(received), wire(sent),
+                                revoke_snapshots=snapshots(), control=b"", **mixed)
+
+    def test_pure_namespace_cases_and_namespace_less_timeout_keep_their_own_evidence(self):
+        for case in ("present", "absent"):
+            with self.subTest(case=case):
+                observed = namespace_observe(case)["nvme_namespace"]
+                self.assertEqual(observed["state"], case)
+                self.assertEqual(observed["nsid"], 1)
+                self.assertEqual(observed["capacity_bytes"], 8388608 if case == "present" else 0)
+                command = runner.qemu_command(case, nvme_namespace=True)
+                self.assertEqual(any(item.startswith("nvme-ns,") for item in command), case == "present")
+                self.assertEqual(any("namespace.raw" in item for item in command), case == "present")
+                self.assertEqual(len(runner.snapshot_requests(case, nvme_namespace=True,
+                                                              serial=namespace_serial(case))), 9)
+                self.assertEqual(runner.header(case, nvme_namespace=True)["format"], runner.NAMESPACE_FORMAT)
+        timeout_command = runner.qemu_command(trace.CASE, nvme_dma_timeout=True)
+        self.assertFalse(any(item.startswith("nvme-ns,") or "namespace.raw" in item
+                             for item in timeout_command))
+        self.assertEqual(timeout_command, runner.qemu_command("retained", nvme_dma_revoke=True))
+        self.assertEqual(observe()["nvme_dma_timeout"]["dma_attempts"], 1)
+        self.assertEqual(runner.header(trace.CASE, nvme_dma_timeout=True)["format"], runner.DMA_TIMEOUT_FORMAT)
+        self.assertEqual(len(runner.snapshot_requests(trace.CASE, nvme_dma_timeout=True, serial=serial())), 19)
+
+    def test_namespace_identify_and_timeout_containment_packets_cannot_replace_each_other(self):
+        for case in ("present", "absent"):
+            data = namespace_serial(case); received, sent = namespace_transcript(data, case)
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                trace.verify_timeout(data, b"", wire(received), wire(sent), b"", trace.CASE,
+                                     namespace_snapshots(case))
+            received, sent = transcript(serial())
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                namespace_observe(case, data=serial(), received=received, sent=sent)
 
 
 _PROCESS_FIXTURE = r'''

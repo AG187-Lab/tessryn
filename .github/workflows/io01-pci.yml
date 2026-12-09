@@ -346,6 +346,97 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Test fixed namespace discovery and build case-bound twins
+        run: |
+          python3 -B -m unittest discover -s tests -p 'test_io02_nvme_namespace*.py' -v
+          build/toolchain/bin/rustc --edition=2024 --test -D warnings kernel/io02_nvme_namespace.rs -o build/io02-namespace-parser-tests
+          build/io02-namespace-parser-tests
+          build/toolchain/bin/rustc --edition=2024 --test -D warnings --cfg io02_nvme_registers --cfg io02_nvme_admin_queues --cfg io02_nvme_dma_isolation --cfg io02_nvme_dma_test --cfg io02_nvme_namespace kernel/io01_pci.rs -o build/io02-namespace-host-tests
+          build/io02-namespace-host-tests
+          for case in present absent; do
+            python3 tools/build_io01_pci.py --nvme-namespace --case "$case" --out "build/io02-namespace/$case/a"
+            python3 tools/build_io01_pci.py --nvme-namespace --case "$case" --out "build/io02-namespace/$case/b"
+            python3 tools/build_io01_pci.py --nvme-namespace --case "$case" --compare "build/io02-namespace/$case/a/manifest.json" "build/io02-namespace/$case/b/manifest.json"
+          done
+      - name: Cross-check present and absent namespaces against paused QMP
+        run: |
+          status=0
+          for case in present absent; do
+            if python3 tools/run_io01_pci.py --nvme-namespace --case "$case" --manifest "build/io02-namespace/$case/a/manifest.json" --out "build/io02-namespace/$case/run" --allow-qemu; then
+              python3 tools/run_io01_pci.py --nvme-namespace --case "$case" --manifest "build/io02-namespace/$case/a/manifest.json" --out "build/io02-namespace/$case/run" --verify || status=1
+            else
+              status=1
+            fi
+          done
+          exit "$status"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: success()
+        with:
+          name: io02-nvme-namespace-evidence
+          path: |
+            build/io02-namespace/present/a/manifest.json
+            build/io02-namespace/present/a/BOOTX64.EFI
+            build/io02-namespace/present/a/boot.img
+            build/io02-namespace/present/a/notices/tessryn-LICENSE
+            build/io02-namespace/present/a/notices/tessryn-NOTICE
+            build/io02-namespace/present/a/notices/rust-LICENSE-APACHE
+            build/io02-namespace/present/a/notices/rust-LICENSE-MIT
+            build/io02-namespace/present/a/notices/rust-COPYRIGHT
+            build/io02-namespace/present/b/manifest.json
+            build/io02-namespace/present/b/BOOTX64.EFI
+            build/io02-namespace/present/b/boot.img
+            build/io02-namespace/present/b/notices/tessryn-LICENSE
+            build/io02-namespace/present/b/notices/tessryn-NOTICE
+            build/io02-namespace/present/b/notices/rust-LICENSE-APACHE
+            build/io02-namespace/present/b/notices/rust-LICENSE-MIT
+            build/io02-namespace/present/b/notices/rust-COPYRIGHT
+            build/io02-namespace/present/run/result.json
+            build/io02-namespace/present/run/serial.log
+            build/io02-namespace/present/run/stderr.log
+            build/io02-namespace/present/run/qmp-recv.log
+            build/io02-namespace/present/run/qmp-send.log
+            build/io02-namespace/present/run/nvme-registers.bin
+            build/io02-namespace/present/run/nvme-admin-final.bin
+            build/io02-namespace/present/run/vtd-state.bin
+            build/io02-namespace/present/run/vtd-tables.bin
+            build/io02-namespace/present/run/dma-sq.bin
+            build/io02-namespace/present/run/dma-cq.bin
+            build/io02-namespace/present/run/dma-data.bin
+            build/io02-namespace/present/run/vtd-fsts.bin
+            build/io02-namespace/present/run/vtd-frcd.bin
+            build/io02-namespace/absent/a/manifest.json
+            build/io02-namespace/absent/a/BOOTX64.EFI
+            build/io02-namespace/absent/a/boot.img
+            build/io02-namespace/absent/a/notices/tessryn-LICENSE
+            build/io02-namespace/absent/a/notices/tessryn-NOTICE
+            build/io02-namespace/absent/a/notices/rust-LICENSE-APACHE
+            build/io02-namespace/absent/a/notices/rust-LICENSE-MIT
+            build/io02-namespace/absent/a/notices/rust-COPYRIGHT
+            build/io02-namespace/absent/b/manifest.json
+            build/io02-namespace/absent/b/BOOTX64.EFI
+            build/io02-namespace/absent/b/boot.img
+            build/io02-namespace/absent/b/notices/tessryn-LICENSE
+            build/io02-namespace/absent/b/notices/tessryn-NOTICE
+            build/io02-namespace/absent/b/notices/rust-LICENSE-APACHE
+            build/io02-namespace/absent/b/notices/rust-LICENSE-MIT
+            build/io02-namespace/absent/b/notices/rust-COPYRIGHT
+            build/io02-namespace/absent/run/result.json
+            build/io02-namespace/absent/run/serial.log
+            build/io02-namespace/absent/run/stderr.log
+            build/io02-namespace/absent/run/qmp-recv.log
+            build/io02-namespace/absent/run/qmp-send.log
+            build/io02-namespace/absent/run/nvme-registers.bin
+            build/io02-namespace/absent/run/nvme-admin-final.bin
+            build/io02-namespace/absent/run/vtd-state.bin
+            build/io02-namespace/absent/run/vtd-tables.bin
+            build/io02-namespace/absent/run/dma-sq.bin
+            build/io02-namespace/absent/run/dma-cq.bin
+            build/io02-namespace/absent/run/dma-data.bin
+            build/io02-namespace/absent/run/vtd-fsts.bin
+            build/io02-namespace/absent/run/vtd-frcd.bin
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Test mapping revocation and build case-bound twins
         run: |
           python3 -B -m unittest discover -s tests -p 'test_io02_nvme_dma_revoke*.py' -v

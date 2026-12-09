@@ -11,6 +11,9 @@ It uses the pinned q35/TCG profile, one BSP, 256 MiB RAM, enabled Intel IOMMU
 model and namespace-less NVMe requester `01:00.0`. The new case is
 `--nvme-dma-timeout --case checkpoint-timeout`, with its own artifact/source
 binding and the initially retained response mapping.
+It remains separate from [namespace discovery](io02-nvme-namespace.md): the
+builder, image guards and evidence routing reject mixed namespace/timeout
+selections.
 The scope decision is recorded in
 [ADR 0027](decisions/0027-bounded-nvme-control-timeout.md).
 
