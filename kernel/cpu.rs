@@ -247,7 +247,8 @@ pub unsafe fn prepare_nvme_mmio(handoff: &crate::uefi::Handoff, bar: u64) -> Res
     Ok(())
 }
 
-/// Admit only the second BAR page for the two fixed admin doorbells.
+/// Admit only the second BAR page for the fixed admin doorbells and QID1 SQ.
+/// The block Read profile uses QID1 SQ Tail in this same admitted page.
 ///
 /// The caller has admitted the exact endpoint and full BAR aperture using
 /// prepare_nvme_mmio and remains the sole BSP with interrupts masked.
