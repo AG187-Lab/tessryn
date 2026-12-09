@@ -1,0 +1,127 @@
+name: K03 UEFI workload media selector
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  k03-workload-media:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.14.6'
+      - name: Test boot media and workload evidence boundaries
+        run: python3 -m unittest tests.test_k01_media tests.test_k03_native_arrival_lifecycle tests.test_k03_native_arrivals_protocol -v
+      - name: Install pinned compiler, host libraries and emulator
+        run: |
+          sudo apt-get update && sudo apt-get install -y build-essential pkg-config libglib2.0-dev ninja-build
+          python3 tools/setup_toolchain.py --jobs 4
+          python3 tools/setup_k02_toolchain.py
+          python3 tools/setup_uefi.py
+      - name: Capture three workload boots and five selector rejections on virtual CD
+        run: |
+          mkdir -p build
+          if ! python3 tools/k03_workload_media_probe.py --out build/k03-workload-media/ci --allow-qemu >build/k03-workload-media-capture.log 2>&1; then
+            echo '::error::UEFI workload media capture failed. Raw diagnostics are retained locally.'
+            exit 1
+          fi
+      - name: Replay the registered optical media and complete COM1 captures
+        run: |
+          if ! python3 tools/k03_workload_media_probe.py --verify build/k03-workload-media/ci >build/k03-workload-media-replay.log 2>&1; then
+            echo '::error::UEFI workload media replay failed. Raw diagnostics are retained locally.'
+            exit 1
+          fi
+      - name: Export the verified source and capture controls
+        env:
+          MEDIA_SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          from tools.k03_native_arrivals_protocol import MAX_LOG_BYTES, PROFILE_SHA256
+          from tools.k03_workload_media_probe import FORMAT, SCOPE, _cases
+
+          packet = Path('build/k03-workload-media/ci')
+          summary_bytes = (packet / 'summary.json').read_bytes()
+          registration_bytes = (packet / 'registration.json').read_bytes()
+          summary = json.loads(summary_bytes)
+          registration = json.loads(registration_bytes)
+
+          def checked(condition):
+              if not condition:
+                  raise SystemExit('UEFI workload media public evidence differs from the verified packet.')
+
+          def hex_id(value, width):
+              checked(isinstance(value, str) and re.fullmatch(f'[0-9a-f]{{{width}}}', value) is not None)
+              return value
+
+          def integer(value):
+              checked(type(value) is int and 0 <= value < 2**64)
+              return value
+
+          source = summary['source']
+          checked(source['dirty'] is False and source['revision'] == os.environ['MEDIA_SOURCE_REVISION'])
+          checked(source['snapshot_algorithm'] == 'git-worktree-v2')
+          checked(registration['source'] == source and registration['workload_sha256'] == PROFILE_SHA256)
+          checked(summary['format'] == FORMAT and summary['scope'] == SCOPE and summary['status'] == 'pass')
+          checked(summary['physical_qualified'] is False and summary['measurement_authorized'] is False)
+          checked(summary['capture_authentication'] == 'unverified_offline')
+          registration_sha256 = hashlib.sha256(registration_bytes).hexdigest()
+          checked(summary['registration_sha256'] == registration_sha256)
+          image, = [ref for ref in registration['artifacts'] if ref['path'] == 'image/BOOTX64.EFI']
+          checked(summary['efi_sha256'] == image['sha256'])
+          media = {ref['path']: ref['sha256'] for ref in registration['media']}
+
+          attempts = []
+          for (name, case), observed in zip(_cases().items(), summary['attempts'], strict=True):
+              expected_status = 'rejected_as_expected' if 'fail_reason' in case else 'pass'
+              checked(observed['case'] == name and observed['status'] == expected_status)
+              checked(all(observed[key] == value for key, value in case.items()))
+              checked(observed['com1_kernel_bytes_match'] is True)
+              checked(observed['media_sha256'] == media[f'media/{name}.iso'])
+              checked(0 < integer(observed['trace_bytes']) <= MAX_LOG_BYTES)
+              attempt = {
+                  'case': name, **case, 'status': expected_status,
+                  'media_sha256': hex_id(observed['media_sha256'], 64),
+                  'trace_sha256': hex_id(observed['trace_sha256'], 64),
+                  'trace_bytes': integer(observed['trace_bytes']),
+                  'com1_kernel_bytes_match': True,
+              }
+              if expected_status == 'pass':
+                  attempt.update({key: integer(observed[key]) for key in ('offers', 'completed', 'canceled', 'dispatches')})
+              attempts.append(attempt)
+
+          evidence = {
+              'format': 'tessryn-k03-workload-media-ci-evidence/v1',
+              'status': 'pass', 'scope': SCOPE, 'time_basis': 'QEMU virtual time',
+              'physical_qualified': False, 'measurement_authorized': False,
+              'capture_authentication': 'unverified_offline',
+              'source_revision': hex_id(source['revision'], 40),
+              'source_tree_sha256': hex_id(source['tree_sha256'], 64),
+              'registration_sha256': registration_sha256,
+              'replayed_summary_sha256': hashlib.sha256(summary_bytes).hexdigest(),
+              'image_sha256': hex_id(image['sha256'], 64),
+              'workload_sha256': PROFILE_SHA256, 'attempts': attempts,
+          }
+          Path('build/k03-workload-media/ci-evidence.json').write_text(json.dumps(evidence, indent=2, sort_keys=True) + '\n')
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: k03-workload-media-evidence-summary
+          path: build/k03-workload-media/ci-evidence.json
+          if-no-files-found: error
+          retention-days: 14

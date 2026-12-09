@@ -57,6 +57,8 @@ compile_error!("SMP budgets require the separate SMP user execution profile");
 #[cfg(all(k03_smp_workload, any(not(k03_smp_user), k03_smp_budget,
     smp_case = "missing_ap", not(smp_user_case = "rendezvous"))))]
 compile_error!("scheduled workload requires the separate SMP user rendezvous image");
+#[cfg(all(k03_smp_workload_media, not(k03_smp_workload)))]
+compile_error!("the media selector requires the scheduled workload image");
 #[cfg(all(k03_smp_user, not(k03_smp)))]
 compile_error!("SMP user execution requires the separate SMP emulator profile");
 #[cfg(all(k03_smp, any(not(k01_emulator), k01_aws, k02_native, native_benchmarks, k03_timer)))]
