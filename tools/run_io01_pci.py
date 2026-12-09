@@ -21,7 +21,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from tools.build_io01_pci import CASES, DMA_CASES, DMA_TEST_CASES, PROFILE, canonical, validate_build
+from tools.build_io01_pci import CASES, DMA_CASES, DMA_TEST_CASES, DMA_REVOKE_CASES, PROFILE, canonical, validate_build
 from tools.check_kernel_display import QMP
 from tools.g03.evidence import parse_json
 from tools.io01_pci_trace import DONE_PREFIX, EvidenceRejected, require_evidence, verify
@@ -30,6 +30,8 @@ from tools.io02_nvme_dma_trace import (VTD_STATE_FILE, VTD_TABLES_FILE, verify_d
                                       vtd_snapshot_requests)
 from tools.io02_nvme_dma_test_trace import (SQ_FILE, CQ_FILE, DATA_FILE, FSTS_FILE, FRCD_FILE,
                                            snapshot_requests as dma_test_requests, verify_dma_test)
+from tools.io02_nvme_dma_revoke_trace import (CHECKPOINT_PREFIX, CONTROL_BYTE, CONTROL_FILE, SNAPSHOT_FILES as REVOKE_SNAPSHOT_FILES,
+                                             snapshot_requests as revoke_requests, verify_checkpoint, verify_revoke)
 from tools.io02_nvme_trace import SNAPSHOT_ARGUMENTS, SNAPSHOT_FILE, admit_bar0, verify_registers
 from tools.k02_region_protocol import digest, fresh_output, regular_bytes, require, write_json
 from tools.setup_uefi import verify_installation
@@ -44,6 +46,9 @@ DMA_TEST_FORMAT = "tessryn-io02-nvme-dma-test-result/v1"
 DMA_TEST_SCOPE = "one allowed or denied NVMe Identify DMA transfer in the pinned QEMU VT-d profile"
 DMA_TEST_PASS_REASON = "original NVMe DMA transfer matched paused queue, response and fault evidence"
 DMA_TEST_LOGS = (FSTS_FILE, FRCD_FILE, SQ_FILE, CQ_FILE, DATA_FILE)
+DMA_REVOKE_FORMAT = "tessryn-io02-nvme-dma-revoke-result/v1"
+DMA_REVOKE_SCOPE = "two NVMe Identify transfers before and after a retained or revoked mapping in one pinned QEMU VT-d guest"
+DMA_REVOKE_PASS_REASON = "same-guest DMA checkpoints, invalidation, queues, data and fault evidence matched"
 DMA_FORMAT = "tessryn-io02-nvme-dma-isolation-result/v1"
 DMA_SCOPE = "original-kernel NVMe VT-d setup or capability refusal with bus mastering off on one QEMU q35 TCG profile"
 PASS_REASON = "original PCI serial and paused QMP topology matched"
@@ -56,8 +61,9 @@ MAX_QMP_BYTES = 1 << 20
 # The pinned QEMU monitor rate-limits guest RTC changes to one per second.
 MAX_RTC_EVENTS = TIMEOUT_SECONDS + 2
 DONE = re.compile(rb"(?m)^" + re.escape(DONE_PREFIX) + rb"[0-9]{1,4}\r?\n")
+CHECKPOINT = re.compile(rb"(?m)^" + re.escape(CHECKPOINT_PREFIX) + rb"[^\r\n]*\r?\n")
 FAULT_MARKERS = (b"TESSRYN_IO01_PCI_FAIL", b"TESSRYN_IO02_NVME_FAIL", b"TESSRYN_IO02_NVME_ADMIN_FAIL",
-                 b"TESSRYN_IO02_VTD_FAIL", b"TESSRYN_IO02_DMA_TEST_FAIL",
+                 b"TESSRYN_IO02_VTD_FAIL", b"TESSRYN_IO02_DMA_TEST_FAIL", b"TESSRYN_IO02_DMA_REVOKE_FAIL",
                  b"TESSRYN_K01_FAIL", b"TESSRYN_K01_UNEXPECTED",
                  b"TESSRYN_K01_EXCEPTION", b"TESSRYN_K01_PANIC")
 CONTROLS = ("qmp_capabilities", "query-status", "stop", "query-status", "query-pci", "quit")
@@ -67,7 +73,9 @@ QEMU = ROOT / "build/toolchain/bin/qemu-system-x86_64"
 
 
 def snapshot_requests(case, *, nvme_registers=False, nvme_admin_queues=False,
-                      nvme_dma_isolation=False, nvme_dma_test=False, serial=b""):
+                      nvme_dma_isolation=False, nvme_dma_test=False, nvme_dma_revoke=False, serial=b""):
+    if nvme_dma_revoke:
+        return (*revoke_requests(serial, case, "before"), *revoke_requests(serial, case, "after"))
     if nvme_dma_test:
         return SNAPSHOT_ARGUMENTS, ADMIN_SNAPSHOT_ARGUMENTS, *dma_test_requests(serial, case)
     if nvme_dma_isolation:
@@ -79,7 +87,9 @@ def snapshot_requests(case, *, nvme_registers=False, nvme_admin_queues=False,
     return (SNAPSHOT_ARGUMENTS,) if nvme_registers else ()
 
 
-def pass_reason(*, nvme_registers=False, nvme_admin_queues=False, nvme_dma_isolation=False, nvme_dma_test=False):
+def pass_reason(*, nvme_registers=False, nvme_admin_queues=False, nvme_dma_isolation=False, nvme_dma_test=False, nvme_dma_revoke=False):
+    if nvme_dma_revoke:
+        return DMA_REVOKE_PASS_REASON
     if nvme_dma_test:
         return DMA_TEST_PASS_REASON
     if nvme_dma_isolation:
@@ -89,12 +99,14 @@ def pass_reason(*, nvme_registers=False, nvme_admin_queues=False, nvme_dma_isola
     return NVME_PASS_REASON if nvme_registers else PASS_REASON
 
 
-def profile_cases(nvme_dma_isolation=False, nvme_dma_test=False):
+def profile_cases(nvme_dma_isolation=False, nvme_dma_test=False, nvme_dma_revoke=False):
+    if nvme_dma_revoke:
+        return DMA_REVOKE_CASES
     return DMA_TEST_CASES if nvme_dma_test else DMA_CASES if nvme_dma_isolation else CASES
 
 
-def qemu_command(case: str, *, nvme_dma_isolation: bool = False, nvme_dma_test: bool = False) -> list[str]:
-    require(case in profile_cases(nvme_dma_isolation, nvme_dma_test), "unknown PCI case for the selected profile")
+def qemu_command(case: str, *, nvme_dma_isolation: bool = False, nvme_dma_test: bool = False, nvme_dma_revoke: bool = False) -> list[str]:
+    require(case in profile_cases(nvme_dma_isolation, nvme_dma_test, nvme_dma_revoke), "unknown PCI case for the selected profile")
     command = ["qemu-system-x86_64", "-machine", PROFILE["machine"] + ",accel=" + PROFILE["accelerator"],
                "-cpu", PROFILE["cpu"], "-m", f"{PROFILE['memory_mib']}M", "-smp", str(PROFILE["vcpus"]),
                "-nodefaults", "-no-user-config", "-display", "none", "-monitor", "none", "-serial", "stdio",
@@ -102,12 +114,12 @@ def qemu_command(case: str, *, nvme_dma_isolation: bool = False, nvme_dma_test: 
                "-drive", "if=pflash,format=raw,readonly=on,file=code.fd",
                "-drive", "if=pflash,format=raw,file=vars.fd",
                "-drive", "if=ide,format=raw,snapshot=on,file=boot.img", "-boot", "order=c"]
-    if nvme_dma_isolation or nvme_dma_test:
-        translation = "on" if nvme_dma_test or case == "present" else "off"
+    if nvme_dma_isolation or nvme_dma_test or nvme_dma_revoke:
+        translation = "on" if nvme_dma_test or nvme_dma_revoke or case == "present" else "off"
         command += ["-device", "intel-iommu,intremap=off,aw-bits=39,scalable-mode=off,"
                     "caching-mode=off,device-iotlb=off,dma-translation=" + translation]
     command += ["-device", "pcie-root-port,id=io01-port,bus=pcie.0,addr=0x2,slot=2,chassis=1"]
-    if case == "present" or nvme_dma_isolation or nvme_dma_test:
+    if case == "present" or nvme_dma_isolation or nvme_dma_test or nvme_dma_revoke:
         command += ["-device", "nvme,id=io01-nvme,bus=io01-port,addr=0,serial=TESSRYN-PCI"]
     return command + ["-qmp", "unix:qmp.sock,server=on,wait=off"]
 
@@ -158,15 +170,17 @@ class Capture:
     vtd_state: bytes | None = None
     vtd_tables: bytes | None = None
     dma_snapshots: dict | None = None
+    revoke_snapshots: dict | None = None
+    control: bytes = b""
 
 
 def capture(case: str, scratch: Path, *, timeout: float = TIMEOUT_SECONDS,
             nvme_registers: bool = False, nvme_admin_queues: bool = False,
-            nvme_dma_isolation: bool = False, nvme_dma_test: bool = False) -> Capture:
+            nvme_dma_isolation: bool = False, nvme_dma_test: bool = False, nvme_dma_revoke: bool = False) -> Capture:
     """Own the QEMU group, socket and nonblocking pipes through bounded cleanup."""
     require(type(timeout) in (int, float) and math.isfinite(timeout) and 0 < timeout <= TIMEOUT_SECONDS,
             "invalid PCI capture deadline")
-    command = qemu_command(case, nvme_dma_isolation=nvme_dma_isolation, nvme_dma_test=nvme_dma_test)
+    command = qemu_command(case, nvme_dma_isolation=nvme_dma_isolation, nvme_dma_test=nvme_dma_test, nvme_dma_revoke=nvme_dma_revoke)
     selector = selectors.DefaultSelector()
     started = time.monotonic()
     deadline = started + timeout
@@ -175,6 +189,7 @@ def capture(case: str, scratch: Path, *, timeout: float = TIMEOUT_SECONDS,
     handlers = {}
     child = connection = recording = None
     snapshots = {}
+    control = bytearray()
     status, reason = "unavailable", "emulator process launch failed"
     stage = "process launch"
 
@@ -198,13 +213,30 @@ def capture(case: str, scratch: Path, *, timeout: float = TIMEOUT_SECONDS,
             else:
                 append_bounded(output[key.data], block, MAX_LOG_BYTES - sum(map(len, output.values())))
 
+    def pause_and_inventory():
+        require_evidence(qmp.command("stop") == {}, "QMP stop was not acknowledged")
+        require_evidence(is_status(qmp.command("query-status"), "paused", False), "emulator pause not observed")
+        pci = qmp.command("query-pci")
+        require_evidence(type(pci) is list, "query-pci did not return a bus list")
+        return pci
+
+    def read_snapshots(pci, reads):
+        if reads:
+            admit_bar0(pci)
+        for arguments in reads:
+            require_evidence(qmp.command("pmemsave", arguments) == {}, "QMP register read reply was invalid")
+            name, size = arguments["filename"], arguments["size"]
+            snapshot = regular_bytes(scratch / name, size)
+            require_evidence(len(snapshot) == size, "incomplete QMP register snapshot")
+            snapshots[name] = snapshot
+
     try:
         if threading.current_thread() is threading.main_thread():
             for sig in (signal.SIGINT, signal.SIGTERM):
                 handlers[sig] = signal.signal(sig, cancel)
         # The executed binary is fixed separately; argv contains only portable
         # names. QEMU's overlay and writable VARS live inside this scratch dir.
-        child = subprocess.Popen(command, executable=str(QEMU), cwd=scratch, stdin=subprocess.DEVNULL,
+        child = subprocess.Popen(command, executable=str(QEMU), cwd=scratch, stdin=subprocess.PIPE if nvme_dma_revoke else subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
                                  env={"PATH": os.defpath, "LANG": "C", "TZ": "UTC", "TMPDIR": str(scratch)})
         status, reason = "fail", "emulator capture incomplete"
@@ -228,27 +260,41 @@ def capture(case: str, scratch: Path, *, timeout: float = TIMEOUT_SECONDS,
         recording = RecordedSocket(connection)
         qmp = QMP(recording, deadline, pump)
         require_evidence(is_status(qmp.command("query-status"), "running", True), "emulator did not start running")
+        if nvme_dma_revoke:
+            stage = "first DMA checkpoint"
+            while not CHECKPOINT.search(output["serial"]):
+                pump(0.01)
+                require_evidence(not DONE.search(output["serial"]), "guest terminated before the DMA checkpoint")
+                require_evidence(not any(marker in output["serial"] for marker in FAULT_MARKERS), "guest reported failure")
+                require_evidence(child.poll() is None, "emulator exited before the DMA checkpoint")
+            require_evidence(not any(marker in output["serial"] for marker in FAULT_MARKERS), "guest reported failure")
+            stage = "first paused DMA capture"
+            pci = pause_and_inventory()
+            reads = revoke_requests(bytes(output["serial"]), case, "before", complete=False)
+            read_snapshots(pci, reads)
+            pump()
+            verify_checkpoint(bytes(output["serial"]), case, pci, snapshots)
+            require_evidence(not output["stderr"], "emulator faulted before mapping revocation")
+            stage = "paused UART release write"
+            os.set_blocking(child.stdin.fileno(), False)
+            require_evidence(os.write(child.stdin.fileno(), CONTROL_BYTE) == len(CONTROL_BYTE),
+                             "UART release byte was not written completely")
+            control.extend(CONTROL_BYTE)
+            stage = "QMP resume after UART release"
+            require_evidence(qmp.command("cont") == {}, "QMP resume was not acknowledged")
+            require_evidence(is_status(qmp.command("query-status"), "running", True), "emulator resume not observed")
         stage = "terminal serial record"
         while not DONE.search(output["serial"]):
             pump(0.01)
             require_evidence(not any(marker in output["serial"] for marker in FAULT_MARKERS), "guest reported failure")
             require_evidence(child.poll() is None, "emulator exited before terminal serial line")
         stage = "QMP pause and inventory"
-        qmp.command("stop")
-        require_evidence(is_status(qmp.command("query-status"), "paused", False), "emulator pause not observed")
-        pci = qmp.command("query-pci")
-        require_evidence(type(pci) is list, "query-pci did not return a bus list")
-        reads = snapshot_requests(case, nvme_registers=nvme_registers, nvme_admin_queues=nvme_admin_queues,
-                                  nvme_dma_isolation=nvme_dma_isolation, nvme_dma_test=nvme_dma_test, serial=bytes(output["serial"]))
-        if reads:
-            stage = "paused QMP NVMe register read"
-            admit_bar0(pci)
-            for arguments in reads:
-                require_evidence(qmp.command("pmemsave", arguments) == {}, "QMP register read reply was invalid")
-                name, size = arguments["filename"], arguments["size"]
-                snapshot = regular_bytes(scratch / name, size)
-                require_evidence(len(snapshot) == size, "incomplete QMP register snapshot")
-                snapshots[name] = snapshot
+        pci = pause_and_inventory()
+        reads = (revoke_requests(bytes(output["serial"]), case, "after") if nvme_dma_revoke else
+                 snapshot_requests(case, nvme_registers=nvme_registers, nvme_admin_queues=nvme_admin_queues,
+                                   nvme_dma_isolation=nvme_dma_isolation, nvme_dma_test=nvme_dma_test, serial=bytes(output["serial"])))
+        stage = "paused QMP NVMe register read"
+        read_snapshots(pci, reads)
         stage = "QMP quit acknowledgement"
         require_evidence(qmp.command("quit") == {}, "QMP quit reply was invalid")
         stage = "QMP shutdown drain and process exit"
@@ -302,7 +348,7 @@ def capture(case: str, scratch: Path, *, timeout: float = TIMEOUT_SECONDS,
         finally:
             resources = [selector, connection]
             if child is not None:
-                resources += [child.stdout, child.stderr]
+                resources += [child.stdin, child.stdout, child.stderr]
             for resource in resources:
                 if resource is not None:
                     try:
@@ -317,7 +363,8 @@ def capture(case: str, scratch: Path, *, timeout: float = TIMEOUT_SECONDS,
                    bytes(recording.outgoing) if recording is not None else b"",
                    snapshots.get(SNAPSHOT_FILE), snapshots.get(ADMIN_SNAPSHOT_FILE),
                    snapshots.get(VTD_STATE_FILE), snapshots.get(VTD_TABLES_FILE),
-                   {name: snapshots[name] for name in DMA_TEST_LOGS if name in snapshots} if nvme_dma_test else None)
+                   {name: snapshots[name] for name in DMA_TEST_LOGS if name in snapshots} if nvme_dma_test else None,
+                   dict(snapshots) if nvme_dma_revoke else None, bytes(control))
 
 
 def is_status(value, name, running):
@@ -334,7 +381,12 @@ def qmp_records(data: bytes) -> list[dict]:
 
 def observations(case, serial, stderr, qmp_recv, qmp_send, *, nvme_registers=False, nvme_snapshot=None,
                  nvme_admin_queues=False, admin_snapshot=None, nvme_dma_isolation=False,
-                 vtd_state=None, vtd_tables=None, nvme_dma_test=False, dma_snapshots=None):
+                 vtd_state=None, vtd_tables=None, nvme_dma_test=False, dma_snapshots=None,
+                 nvme_dma_revoke=False, revoke_snapshots=None, control=b""):
+    if nvme_dma_revoke:
+        require_evidence(not any(marker in serial for marker in FAULT_MARKERS), "guest reported failure")
+        return verify_revoke(serial, stderr, qmp_recv, qmp_send, control, case, revoke_snapshots or {})
+    require_evidence(revoke_snapshots is None and control == b"", "unexpected revocation stage evidence")
     require_evidence(nvme_dma_test or not stderr, "emulator wrote to stderr")
     require(len(serial) + len(stderr) <= MAX_LOG_BYTES and len(qmp_recv) + len(qmp_send) <= MAX_QMP_BYTES,
             "capture logs exceed their bounds")
@@ -410,10 +462,11 @@ def reference(name: str, data: bytes) -> dict:
 
 
 def load_inputs(manifest_path: Path, *, nvme_registers=False, nvme_admin_queues=False, nvme_dma_isolation=False,
-                nvme_dma_test=False, dma_test_case=None):
+                nvme_dma_test=False, nvme_dma_revoke=False, dma_test_case=None):
     original = regular_bytes(manifest_path, 2 << 20)
     manifest, disk = validate_build(manifest_path, nvme_registers=nvme_registers, nvme_admin_queues=nvme_admin_queues,
-                                    nvme_dma_isolation=nvme_dma_isolation, nvme_dma_test=nvme_dma_test, case=dma_test_case)
+                                    nvme_dma_isolation=nvme_dma_isolation, nvme_dma_test=nvme_dma_test,
+                                    nvme_dma_revoke=nvme_dma_revoke, case=dma_test_case)
     require(regular_bytes(manifest_path, 2 << 20) == original, "manifest changed while checking inputs")
     setup = verify_installation()
     require(setup == manifest["toolchain"]["setup"], "verified emulator setup differs from the build")
@@ -434,15 +487,17 @@ def bindings(inputs):
             "firmware": [reference(name, raw) for name, raw in firmware.items()]}
 
 
-def execution(case, captured, *, nvme_dma_isolation=False, nvme_dma_test=False):
+def execution(case, captured, *, nvme_dma_isolation=False, nvme_dma_test=False, nvme_dma_revoke=False):
     return {"status": captured.status, "reason": captured.reason, "returncode": captured.returncode,
             "elapsed_seconds": captured.elapsed_seconds,
-            "command": qemu_command(case, nvme_dma_isolation=nvme_dma_isolation, nvme_dma_test=nvme_dma_test),
+            "command": qemu_command(case, nvme_dma_isolation=nvme_dma_isolation, nvme_dma_test=nvme_dma_test, nvme_dma_revoke=nvme_dma_revoke),
             "timeout_seconds": TIMEOUT_SECONDS, "max_log_bytes": MAX_LOG_BYTES, "max_qmp_bytes": MAX_QMP_BYTES}
 
 
-def header(case, *, nvme_registers=False, nvme_admin_queues=False, nvme_dma_isolation=False, nvme_dma_test=False):
-    if nvme_dma_test:
+def header(case, *, nvme_registers=False, nvme_admin_queues=False, nvme_dma_isolation=False, nvme_dma_test=False, nvme_dma_revoke=False):
+    if nvme_dma_revoke:
+        format_name, scope = DMA_REVOKE_FORMAT, DMA_REVOKE_SCOPE
+    elif nvme_dma_test:
         format_name, scope = DMA_TEST_FORMAT, DMA_TEST_SCOPE
     elif nvme_dma_isolation:
         format_name, scope = DMA_FORMAT, DMA_SCOPE
@@ -456,8 +511,8 @@ def header(case, *, nvme_registers=False, nvme_admin_queues=False, nvme_dma_isol
 
 def run(manifest_path: Path, out: Path, case: str, *, allow_qemu: bool = False,
         nvme_registers: bool = False, nvme_admin_queues: bool = False, nvme_dma_isolation: bool = False,
-        nvme_dma_test: bool = False) -> dict:
-    require(case in profile_cases(nvme_dma_isolation, nvme_dma_test) and allow_qemu is True,
+        nvme_dma_test: bool = False, nvme_dma_revoke: bool = False) -> dict:
+    require(case in profile_cases(nvme_dma_isolation, nvme_dma_test, nvme_dma_revoke) and allow_qemu is True,
             "explicit --allow-qemu and a case for the selected profile are required")
     manifest_path = Path(manifest_path).absolute()
     out = fresh_output(out)
@@ -465,9 +520,9 @@ def run(manifest_path: Path, out: Path, case: str, *, allow_qemu: bool = False,
     bound, observed = None, None
     status, reason = "unavailable", captured.reason
     options = {"nvme_registers": nvme_registers, "nvme_admin_queues": nvme_admin_queues,
-               "nvme_dma_isolation": nvme_dma_isolation, "nvme_dma_test": nvme_dma_test}
+               "nvme_dma_isolation": nvme_dma_isolation, "nvme_dma_test": nvme_dma_test, "nvme_dma_revoke": nvme_dma_revoke}
     try:
-        inputs = load_inputs(manifest_path, **options, dma_test_case=case if nvme_dma_test else None)
+        inputs = load_inputs(manifest_path, **options, dma_test_case=case if nvme_dma_test or nvme_dma_revoke else None)
         bound = bindings(inputs)
         with tempfile.TemporaryDirectory(prefix="tessryn-io01-", dir=Path("/tmp").resolve()) as temporary:
             scratch = Path(temporary)
@@ -476,12 +531,12 @@ def run(manifest_path: Path, out: Path, case: str, *, allow_qemu: bool = False,
             (scratch / "boot.img").write_bytes(inputs[1])
             captured = capture(case, scratch, **options)
         status, reason = captured.status, captured.reason
-        require(load_inputs(manifest_path, **options, dma_test_case=case if nvme_dma_test else None) == inputs, "capture inputs changed")
+        require(load_inputs(manifest_path, **options, dma_test_case=case if nvme_dma_test or nvme_dma_revoke else None) == inputs, "capture inputs changed")
         if captured.status == "completed":
             observed = observations(case, captured.serial, captured.stderr, captured.qmp_recv, captured.qmp_send,
                                     nvme_snapshot=captured.nvme_snapshot, admin_snapshot=captured.admin_snapshot,
                                     vtd_state=captured.vtd_state, vtd_tables=captured.vtd_tables,
-                                    dma_snapshots=captured.dma_snapshots, **options)
+                                    dma_snapshots=captured.dma_snapshots, revoke_snapshots=captured.revoke_snapshots, control=captured.control, **options)
             status, reason = "pass", pass_reason(**options)
     except EvidenceRejected as error:
         status, reason = "fail", str(error)
@@ -490,6 +545,9 @@ def run(manifest_path: Path, out: Path, case: str, *, allow_qemu: bool = False,
             status, reason = "fail", "PCI capture inputs or evidence rejected"
     logs = (captured.serial, captured.stderr, captured.qmp_recv, captured.qmp_send)
     names = LOGS
+    if nvme_dma_revoke:
+        names += (CONTROL_FILE,)
+        logs += (captured.control,)
     for name, snapshot in ((SNAPSHOT_FILE, captured.nvme_snapshot), (ADMIN_SNAPSHOT_FILE, captured.admin_snapshot),
                            (VTD_STATE_FILE, captured.vtd_state), (VTD_TABLES_FILE, captured.vtd_tables)):
         if snapshot is not None:
@@ -500,30 +558,35 @@ def run(manifest_path: Path, out: Path, case: str, *, allow_qemu: bool = False,
             if name in captured.dma_snapshots:
                 names += (name,)
                 logs += (captured.dma_snapshots[name],)
+    if captured.revoke_snapshots is not None:
+        for name in REVOKE_SNAPSHOT_FILES:
+            if name in captured.revoke_snapshots:
+                names += (name,)
+                logs += (captured.revoke_snapshots[name],)
     refs = []
     for name, raw in zip(names, logs):
         with (out / name).open("xb") as file:
             file.write(raw)
         refs.append(reference(name, raw))
     result = {**header(case, **options), "status": status, "reason": reason, "bindings": bound,
-              "execution": execution(case, captured, nvme_dma_isolation=nvme_dma_isolation, nvme_dma_test=nvme_dma_test),
+              "execution": execution(case, captured, nvme_dma_isolation=nvme_dma_isolation, nvme_dma_test=nvme_dma_test, nvme_dma_revoke=nvme_dma_revoke),
               "observations": observed, "logs": refs}
     write_json(out / "result.json", result)
     return result
 
 
 def verify_result(manifest_path: Path, out: Path, case: str, *, nvme_registers: bool = False,
-                  nvme_admin_queues: bool = False, nvme_dma_isolation: bool = False, nvme_dma_test: bool = False) -> dict:
+                  nvme_admin_queues: bool = False, nvme_dma_isolation: bool = False, nvme_dma_test: bool = False, nvme_dma_revoke: bool = False) -> dict:
     """Recheck a passed packet; this does not run a guest or authenticate capture."""
-    require(case in profile_cases(nvme_dma_isolation, nvme_dma_test), "unknown PCI case for the selected profile")
+    require(case in profile_cases(nvme_dma_isolation, nvme_dma_test, nvme_dma_revoke), "unknown PCI case for the selected profile")
     result = parse_json(regular_bytes(out / "result.json", 2 << 20))
     options = {"nvme_registers": nvme_registers, "nvme_admin_queues": nvme_admin_queues,
-               "nvme_dma_isolation": nvme_dma_isolation, "nvme_dma_test": nvme_dma_test}
+               "nvme_dma_isolation": nvme_dma_isolation, "nvme_dma_test": nvme_dma_test, "nvme_dma_revoke": nvme_dma_revoke}
     expected = header(case, **options)
     require(set(result) == set(expected) | {"status", "reason", "bindings", "execution", "observations", "logs"}
             and all(result[key] == value for key, value in expected.items()) and result["status"] == "pass"
             and result["reason"] == pass_reason(**options), "not a passed PCI/NVMe packet for the selected profile")
-    require(canonical(result["bindings"]) == canonical(bindings(load_inputs(manifest_path, **options, dma_test_case=case if nvme_dma_test else None))),
+    require(canonical(result["bindings"]) == canonical(bindings(load_inputs(manifest_path, **options, dma_test_case=case if nvme_dma_test or nvme_dma_revoke else None))),
             "PCI packet input bindings differ")
     observed_execution = result["execution"]
     elapsed = observed_execution.get("elapsed_seconds") if type(observed_execution) is dict else None
@@ -531,10 +594,13 @@ def verify_result(manifest_path: Path, out: Path, case: str, *, nvme_registers: 
             and type(observed_execution.get("returncode")) is int
             and canonical(observed_execution) == canonical(execution(
                 case, Capture("completed", "serial, QMP and process streams completed", 0, elapsed),
-                nvme_dma_isolation=nvme_dma_isolation, nvme_dma_test=nvme_dma_test)),
+                nvme_dma_isolation=nvme_dma_isolation, nvme_dma_test=nvme_dma_test, nvme_dma_revoke=nvme_dma_revoke)),
             "invalid successful execution record")
     raw = [regular_bytes(out / name, MAX_LOG_BYTES if i < 2 else MAX_QMP_BYTES) for i, name in enumerate(LOGS)]
     refs = [reference(name, data) for name, data in zip(LOGS, raw)]
+    control = regular_bytes(out / CONTROL_FILE, 1) if nvme_dma_revoke else b""
+    if nvme_dma_revoke:
+        refs.append(reference(CONTROL_FILE, control))
     snapshots = {}
     for arguments in snapshot_requests(case, serial=raw[0], **options):
         name, size = arguments["filename"], arguments["size"]
@@ -550,7 +616,8 @@ def verify_result(manifest_path: Path, out: Path, case: str, *, nvme_registers: 
     measured = observations(case, *raw, nvme_snapshot=snapshots.get(SNAPSHOT_FILE),
                             admin_snapshot=snapshots.get(ADMIN_SNAPSHOT_FILE),
                             vtd_state=snapshots.get(VTD_STATE_FILE), vtd_tables=snapshots.get(VTD_TABLES_FILE),
-                            dma_snapshots={name: snapshots[name] for name in DMA_TEST_LOGS} if nvme_dma_test else None, **options)
+                            dma_snapshots={name: snapshots[name] for name in DMA_TEST_LOGS} if nvme_dma_test else None,
+                            revoke_snapshots=snapshots if nvme_dma_revoke else None, control=control, **options)
     require(canonical(result["observations"]) == canonical(measured), "PCI packet observations differ from raw captures")
     return {**expected, "status": "consistent", "observations": measured, "new_guest_execution": False}
 
@@ -559,18 +626,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--case", choices=(*CASES, "blocked", *DMA_TEST_CASES), required=True)
+    parser.add_argument("--case", choices=(*CASES, "blocked", *DMA_TEST_CASES, *DMA_REVOKE_CASES), required=True)
     profile = parser.add_mutually_exclusive_group()
     profile.add_argument("--nvme-registers", action="store_true", help="use the separate IO02 register profile")
     profile.add_argument("--nvme-admin-queues", action="store_true", help="use the IO02 admin-queue profile")
     profile.add_argument("--nvme-dma-isolation", action="store_true", help="use the IO02 VT-d setup profile")
     profile.add_argument("--nvme-dma-test", action="store_true", help="use the allowed/denied Identify DMA profile")
+    profile.add_argument("--nvme-dma-revoke", action="store_true", help="use the staged retained/revoked mapping profile")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--allow-qemu", action="store_true")
     mode.add_argument("--verify", action="store_true", help="check an existing packet without starting a guest")
     args = parser.parse_args()
     options = {"nvme_registers": args.nvme_registers, "nvme_admin_queues": args.nvme_admin_queues,
-               "nvme_dma_isolation": args.nvme_dma_isolation, "nvme_dma_test": args.nvme_dma_test}
+               "nvme_dma_isolation": args.nvme_dma_isolation, "nvme_dma_test": args.nvme_dma_test, "nvme_dma_revoke": args.nvme_dma_revoke}
     try:
         result = (verify_result(args.manifest, args.out, args.case, **options)
                   if args.verify else run(args.manifest, args.out, args.case, allow_qemu=args.allow_qemu, **options))
