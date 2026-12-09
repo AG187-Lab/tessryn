@@ -16,7 +16,7 @@ def uint(data, offset, size=4, endian="little"):
 class MediaTests(unittest.TestCase):
     payload = bytes(range(256)) * 19 + b"original-kernel-tail"
 
-    def read_fat_file(self, image):
+    def read_fat_file(self, image, *, workload_selector=None):
         """Follow the on-disk BPB, directory entries and FAT chain."""
         self.assertEqual(image[510:512], b"\x55\xaa")
         sector = uint(image, 11, 2)
@@ -76,7 +76,16 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(set(efi), {b".          ", b"..         ", b"BOOT       "})
         self.assertEqual(uint(efi[b"..         "], 26, 2), 0)
         boot = directory(chain(uint(efi[b"BOOT       "], 26, 2)))
-        self.assertEqual(set(boot), {b".          ", b"..         ", b"BOOTX64 EFI"})
+        expected = {b".          ", b"..         ", b"BOOTX64 EFI"}
+        if workload_selector is not None:
+            expected.add(b"TESSRYN CFG")
+            selector = boot[b"TESSRYN CFG"]
+            self.assertEqual(selector[11], 0x20)
+            self.assertEqual(uint(selector, 28), len(workload_selector))
+            self.assertNotEqual(uint(selector, 26, 2), uint(boot[b"BOOTX64 EFI"], 26, 2))
+            selector_data = chain(uint(selector, 26, 2))
+            self.assertEqual(selector_data, workload_selector.ljust(per_cluster * sector, b"\x00"))
+        self.assertEqual(set(boot), expected)
         self.assertEqual(uint(boot[b"..         "], 26, 2), uint(root[b"EFI        "], 26, 2))
         entry = boot[b"BOOTX64 EFI"]
         self.assertEqual(entry[11], 0x20)
@@ -207,6 +216,28 @@ class MediaTests(unittest.TestCase):
         first = k01_media.make_disk(b"first")
         second = k01_media.make_disk(b"second")
         self.assertNotEqual(first[568:584], second[568:584])
+
+    def test_virtual_cd_selectors_keep_the_same_executable(self):
+        media_hashes = set()
+        for selector in (b"\x00\x04", b"\x00\x10"):
+            with self.subTest(selector=selector):
+                image = k01_media.make_iso(self.payload, workload_selector=selector)
+                block = k01_media.ISO_BLOCK_SIZE
+                catalog_lba = uint(image, 17 * block + 71)
+                boot_lba = uint(image, catalog_lba * block + 40)
+                self.assertEqual(
+                    self.read_fat_file(image[boot_lba * block:], workload_selector=selector),
+                    self.payload,
+                )
+                media_hashes.add(hashlib.sha256(image).digest())
+        self.assertEqual(len(media_hashes), 2)
+
+    def test_workload_selector_requires_space_for_one_cluster(self):
+        for selector in (b"", b"x" * (k01_media.CLUSTER_SIZE + 1)):
+            with self.subTest(size=len(selector)), self.assertRaises(ValueError):
+                k01_media.make_iso(self.payload, workload_selector=selector)
+        with self.assertRaises(ValueError):
+            k01_media.make_esp(b"x" * k01_media.MAX_EFI_SIZE, workload_selector=b"\x00\x04")
 
     def test_reject_empty_oversize_and_nonbyte_payloads(self):
         oversize = b"x" * (k01_media.MAX_EFI_SIZE + 1)
