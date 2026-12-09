@@ -218,6 +218,49 @@ independent reset and known-good recovery. Bind each physical attempt to the
 separately approved execution registration and machine evidence through the
 lab procedure. A `physical_operator` intake label cannot satisfy those gates.
 
+## Audit the collected campaign
+
+Record every retained attempt in `campaign-index.json`, in the operator's
+declared collection order. Pin the canonical media manifest hash and each
+receipt hash. Packet paths are relative to the index directory.
+
+```json
+{
+  "format": "tessryn-percpu-campaign-index/v1",
+  "canonical_manifest_sha256": "<reviewed canonical media manifest SHA-256>",
+  "attempts": [
+    {"packet": "attempt-001", "receipt_sha256": "<retained receipt SHA-256>"}
+  ]
+}
+```
+
+```sh
+python3 tools/percpu_campaign_audit.py \
+  --bundle build/physical-percpu/media \
+  --registration-sha256 "$PROBE_REGISTRATION_SHA256" \
+  --index build/physical-percpu/campaign-index.json \
+  --out build/physical-percpu/campaign-audit.json
+```
+
+The auditor verifies the media bundle and each retained capture receipt.
+It reports missing boot slots, failed or retried attempts, reused receipts
+or nonempty captures, mixed declared origins and departures from the frozen
+boot order. Every declared attempt stays in the report, including failed
+attempts followed by a retry. Changed bytes, a foreign campaign, or a
+malformed index reject the audit.
+
+These checks cover the attempts declared in the index. The auditor cannot
+detect an actual attempt that the operator omitted, establish a complete
+capture history, or prove that a capture came from a fresh boot.
+
+Exit code 0 means that one completed, structurally consistent, distinct
+capture occupies each of the 13 slots in order. Exit code 1 requires review
+of the collection report. Exit code 2 rejects the inputs. Reused bytes are
+a reason to review their origin and freshness. The audit retains the
+operator's origin labels and leaves physical qualification and measurement
+authorization false. Trusted runtime replay, physical clock admission and
+independent machine evidence remain separate acceptance gates.
+
 ## Evidence and decision boundary
 
 Retain per-boot raw traces and receipts with the registration and artifact
