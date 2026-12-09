@@ -8,9 +8,15 @@ Tessryn is designed to let servers and qualified laptops form a cluster, execute
 
 Tessryn can revoke a controller's DMA access to a page after a completed NVMe Identify command. In QEMU, a second command writes its response when the kernel retains the mapping. Removing the mapping and invalidating the IOMMU's translation cache leaves the page unchanged and produces the expected write fault. The kernel keeps the pages reserved through shutdown. Namespace data I/O, persistence and physical storage qualification remain open. [DMA revocation experiment](design/io02-nvme-dma-revocation.md)
 
-On two emulated CPUs, the kernel charges a faulting task for its execution and preserves the running peer's reservation until the peer stops. A separate one-worker workload passed 13 QEMU boots covering scheduled arrivals and cancellation. Physical timing and inference performance still require qualified hardware. [Fault accounting](https://github.com/AG187-Lab/tessryn/pull/75) · [Scheduled workload results](design/k03-native-arrivals.md#verified-qemu-comparison)
+A separate discovery profile identifies one read-only 8 MiB emulated namespace with 512-byte logical blocks. The absent control requires a successful Identify completion with all 4096 response bytes zero. Linux CI and a 60-file evidence audit cover both cases. This queries geometry; it performs no namespace data read or write. [Namespace discovery](design/io02-nvme-namespace.md)
+
+On two emulated CPUs, the kernel charges a faulting task for its execution and preserves the running peer's reservation until the peer stops. A separate one-worker workload passed 13 QEMU boots covering scheduled arrivals and cancellation. Repeated runtime captures now retain safe failure metadata; earlier failed attempts remain recorded in the roadmap. Physical timing and inference performance still require qualified hardware. [Fault accounting](https://github.com/AG187-Lab/tessryn/pull/75) · [Scheduled workload results](design/k03-native-arrivals.md#verified-qemu-comparison)
 
 The UEFI selector passed eight optical-media controls in QEMU. The [campaign tool](design/physical-percpu-comparison.md#offline-capture-intake) binds console captures to their assigned ISO and boot slot. The comparison of scheduling quanta 4 and 16 has completed **0 of 13 physical boots**. It requires an identified machine, confirmed boot and recovery access, a working physical runtime, console capture and calibrated clocks. Further AWS trials remain on hold. [Current evidence and outstanding work](design/roadmap.md#current-progress)
+
+## Planned single-node first use
+
+The next first-use target is one model running locally on **one EC2 NVIDIA GPU instance** through Tessryn's own runtime and drivers. The instance profile, GPU access, firmware and recovery route, native driver/API path and model remain unqualified. A minimal stateless RAM-backed client/service proof would precede durable services and remote APIs. This is planning with no ETA; AWS trials and spending remain on hold. [Prerequisites and measurement gates](design/roadmap.md#planned-single-node-first-use)
 
 ## The first product milestone
 

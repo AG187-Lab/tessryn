@@ -65,12 +65,14 @@ three scheduled workloads at quanta 4 and 16 with a separate cancellation
 and completion test. Its replay preserves offer delay, ready-queue wait,
 timer handling and exact retirement charges in QEMU virtual time. UEFI media can now select the workload at boot. The [physical comparison guide](physical-percpu-comparison.md) describes the seven media selections, 13 planned slots and offline intake for each attempt.
 
-Storage work has progressed from [PCI discovery](io01-pci-discovery.md) through [allowed and denied DMA](io02-nvme-dma-test.md) to [mapping revocation after a completed NVMe transfer](io02-nvme-dma-revocation.md). The remaining storage gates include namespace I/O, persistence and installation. For active reviews, the physical boot count and prerequisites, see the [current roadmap](roadmap.md#current-progress).
+Storage work has progressed from [PCI discovery](io01-pci-discovery.md) through [allowed and denied DMA](io02-nvme-dma-test.md) to [mapping revocation after a completed NVMe transfer](io02-nvme-dma-revocation.md). The separate [namespace discovery profile](io02-nvme-namespace.md), merged in [PR #84](https://github.com/AG187-Lab/tessryn/pull/84), verifies one read-only 8 MiB namespace with 512-byte blocks and a zero-filled absent response. Its Linux twin-build/capture/replay evidence has a reviewed 60-file allowlist. Namespace data I/O, persistence, recovery and installation remain open. The [current roadmap](roadmap.md#current-progress) retains the distinct failed runtime/setup/overload attempts and the physical boot count; successful retries do not establish their causes.
 
 [Physical hardware requirements](hardware-intake.md) are ready through
 [PR #64](https://github.com/AG187-Lab/tessryn/pull/64). No server has been rented or
 qualified by that work; a machine, confirmed boot/console/recovery access and a
 separate spending decision are still required before a physical trial.
+
+The [planned first-use target](roadmap.md#planned-single-node-first-use) is one model running locally on one EC2 NVIDIA GPU instance. It has no ETA and no qualified cloud GPU, native inference runtime or public SDK yet. Stateless RAM-backed client/service preparation is distinct from durable storage/checkpoints and remote authenticated APIs. Exact profile/access, native driver/firmware and recovery, model/tokenizer/numerical and benchmark gates remain open. AWS trials and spending remain on hold; the four-device product proof is unchanged.
 
 Coordinate with the existing owner before overlapping kernel or evidence paths.
 Independent preparation does not complete native implementation dependencies.
