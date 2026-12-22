@@ -1,6 +1,7 @@
 """Synthetic channel controls. No test below boots a guest or qualifies hardware."""
 
 from pathlib import Path
+from types import SimpleNamespace
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -116,6 +117,33 @@ class ChannelSmokeTests(unittest.TestCase):
                 self.assertIn(before, raw)
                 with self.assertRaises(ValueError):
                     channel.parse_transcript(raw.replace(before, after), 33, b"", binding)
+
+    def test_only_conventional_guest_ram_can_back_the_channel(self):
+        raw, binding = fixture()
+        for changed in (
+            raw.replace(b"free_pages=53310", b"free_pages=7"),
+            raw.replace(b"scratch=0x100000 ", b"scratch=0x10000000 "),
+            raw.replace(b"0xe0f6000", b"0x10f60000").replace(b"0xe116000", b"0x11160000")
+               .replace(b"0xe115f20", b"0x1115ff20"),
+        ):
+            self.assertNotEqual(changed, raw)
+            with self.assertRaises(ValueError):
+                channel.parse_transcript(changed, 33, b"", binding)
+
+    def test_retained_logs_must_match_captured_bytes_even_with_new_hashes(self):
+        with tempfile.TemporaryDirectory() as name:
+            out = Path(name).resolve()
+            capture = SimpleNamespace(stdout=b"guest", stderr=b"")
+            for stdout, stderr in ((b"guest", b""), (b"other", b""), (b"guest", b"warning")):
+                refs = {}
+                for stream, data in (("stdout", stdout), ("stderr", stderr)):
+                    (out / stream).write_bytes(data)
+                    refs[stream] = channel.file_ref(out, out / stream)
+                if (stdout, stderr) == (capture.stdout, capture.stderr):
+                    self.assertEqual(channel.retained_streams(out, refs, capture), (stdout, stderr))
+                else:
+                    with self.assertRaises(ValueError):
+                        channel.retained_streams(out, refs, capture)
 
     def test_opt_in_required_before_output_or_launch(self):
         with patch.object(channel, "fresh_output") as create, patch.object(channel, "run_bounded") as launch:

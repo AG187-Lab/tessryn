@@ -3,7 +3,7 @@
 #![no_main]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-#[cfg_attr(any(native_benchmarks, k03_smp, io01_pci), allow(dead_code))]
+#[cfg_attr(any(native_benchmarks, k03_smp, io01_pci, k04_channel), allow(dead_code))]
 mod cpu;
 mod diagnostics;
 mod framebuffer;
@@ -82,13 +82,16 @@ compile_error!("timer preemption requires the separate region-service emulator p
 #[cfg(any(k02_native, native_benchmarks))]
 extern crate tessryn_owned_memory;
 #[cfg(k02_native)]
+#[cfg_attr(k04_channel, allow(dead_code))]
 mod k02;
 #[cfg(k02_native)]
+#[cfg_attr(k04_channel, allow(dead_code))]
 mod k02_cpu;
 #[cfg(k02_native)]
+#[cfg_attr(k04_channel, allow(dead_code))]
 mod k02_memory;
 #[cfg(any(k02_native, k03_smp_user))]
-#[cfg_attr(k03_smp_user, allow(dead_code))]
+#[cfg_attr(any(k03_smp_user, k04_channel), allow(dead_code))]
 mod k02_paging;
 #[cfg(k02_matrix)]
 mod k02_matrix;
@@ -110,12 +113,12 @@ mod region_runtime;
 #[cfg(any(all(k02_region_service, not(k02_matrix)), k03_smp_user))]
 mod k02_sha256;
 
-#[cfg(not(any(native_benchmarks, k03_smp, io01_pci)))]
+#[cfg(not(any(native_benchmarks, k03_smp, io01_pci, k02_region_service)))]
 use core::arch::asm;
 use core::mem::MaybeUninit;
 use core::panic::PanicInfo;
 use core::ptr;
-#[cfg(not(any(native_benchmarks, k03_smp)))]
+#[cfg(not(any(native_benchmarks, k03_smp, k02_region_service)))]
 use diagnostics::fail;
 use diagnostics::{finish, print};
 
@@ -149,12 +152,12 @@ pub extern "sysv64" fn kernel_main(handoff: &uefi::Handoff) -> ! {
     smp::run(handoff);
     #[cfg(native_benchmarks)]
     native_benchmarks::run(handoff);
-    #[cfg(not(any(native_benchmarks, k03_smp)))]
+    #[cfg(k02_region_service)]
+    region_runtime::run(handoff);
+    #[cfg(not(any(native_benchmarks, k03_smp, k02_region_service)))]
     {
     #[cfg(k02_matrix)]
     k02_matrix::run(handoff);
-    #[cfg(k02_region_service)]
-    region_runtime::run(handoff);
     #[cfg(all(k02_native, not(any(k02_matrix, k02_region_service))))]
     k02::run(handoff);
     // Read/write one page from conventional RAM only. Every live allocation,

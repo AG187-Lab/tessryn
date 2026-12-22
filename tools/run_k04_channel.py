@@ -64,7 +64,7 @@ def build_one(directory, sources, profile):
     def compile_crate(crate, source, target, *, kernel=False):
         depfile = directory / (crate + ".d")
         flags = [flag for flag in compile_flags(profile, library=not kernel) if not flag.startswith("--crate-name=")]
-        args = [source, *flags, "--crate-name=" + crate,
+        args = [source, *flags, "-Dwarnings", "--crate-name=" + crate,
                 f"--remap-path-prefix={ROOT / 'build/uefi'}=rust-toolchain",
                 f"--remap-path-prefix={directory}=channel-build", f"--remap-path-prefix={sources}=tessryn"]
         emit = f"--emit=link,dep-info={depfile}"
@@ -72,8 +72,6 @@ def build_one(directory, sources, profile):
             args += [arg for cfg in CFG for arg in ("--cfg", cfg)]
             args += [f"-Clinker={profile['linker']}"]
             emit += f",obj={directory / 'kernel.obj'}"
-        else:
-            args.append("-Dwarnings")
         for name, path in libraries.items():
             args += ["--extern", f"{name}={path}"]
         args += [emit, "-o", str(target)]
@@ -149,6 +147,13 @@ def parse_transcript(stdout, returncode, stderr, binding):
             "channel guest failed or emitted diagnostics")
     trace = _Trace(stdout)
     live, reserved, kernel_root = _startup(trace, binding)
+    # The firmware's conventional count still includes scratch. The three
+    # private stacks and mailboxes plus the registered page need seven more.
+    maps = [row for kind, row in trace.rows[:trace.index] if kind == "TESSRYN_K01_MEMORY_MAP_VALID"]
+    require(maps[-1]["free_pages"] >= 8, "insufficient conventional RAM for channel and endpoints")
+    ram_end = PROFILE["memory_bytes"]
+    require(all(live[name + "_end"] <= ram_end for name in ("image", "stack", "map"))
+            and live["scratch"] + 4096 <= ram_end, "channel boot allocation outside RAM")
     sequence = 0
 
     def event(kind, **fields):
@@ -253,6 +258,13 @@ def parse_transcript(stdout, returncode, stderr, binding):
     return {"results": results, "traps": sum(traps.values()), "records": sequence, "allocated": 0}
 
 
+def retained_streams(out, result, execution):
+    stdout = read_ref(out, result["stdout"], MAX_LOG_BYTES)
+    stderr = read_ref(out, result["stderr"], MAX_LOG_BYTES)
+    require(stdout == execution.stdout and stderr == execution.stderr, "retained channel logs differ from capture")
+    return stdout, stderr
+
+
 def run(out, *, allow_qemu=False):
     require(allow_qemu is True, "channel execution requires --allow-qemu")
     out = fresh_output(out)
@@ -279,9 +291,10 @@ def run(out, *, allow_qemu=False):
             result[stream] = file_ref(out, log)
         require(execution.status == "completed", "channel capture incomplete")
         _check_inputs(out, build, setup)
+        require(source_identity() == source, "channel source changed during capture")
         read_ref(out, result["registration"])
-        result["observations"] = parse_transcript(execution.stdout, execution.returncode, execution.stderr,
-                                                  build["programs"])
+        stdout, stderr = retained_streams(out, result, execution)
+        result["observations"] = parse_transcript(stdout, execution.returncode, stderr, build["programs"])
         result["status"] = "pass"
     except ERRORS as error:
         retain_private_error(out, error)

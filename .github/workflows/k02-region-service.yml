@@ -27,6 +27,10 @@ jobs:
           python3 tools/setup_toolchain.py --jobs 4
           python3 tools/setup_k02_toolchain.py
           python3 tools/setup_uefi.py
+      - name: Test the single-CPU registered channel and service restart
+        run: |
+          python3 -m unittest discover -s tests -p 'test_k04_channel.py' -v
+          python3 tools/run_k04_channel.py --out build/k04-smoke --allow-qemu
       - name: Test reusable policy against the original ownership core
         run: python3 tools/check_k02_region_host.py --out build/k02-region-service/host
       - name: Build complete original-kernel scenarios independently twice

@@ -89,3 +89,45 @@ producer/consumer claims. The [native performance comparison](inference-performa
 remains pending. It must include admission, ownership checks, copies, queue
 wait, service execution, publication, cancellation and retained work through
 drain on a qualified workload and clock.
+
+## Single-CPU service exercise
+
+The [kernel adapter](../kernel/channel_runtime.rs) runs two
+[image-bound programs](../kernel/channel_programs.S) under separate page
+tables. A third, initially unused domain starts a fresh instance of the same
+service after a fault. The [decision record](decisions/0029-local-channel-service.md)
+describes the lifetime and restart rules. This is a cooperative QEMU smoke
+test for [K04](https://github.com/AG187-Lab/tessryn/issues/7) and
+[K05](https://github.com/AG187-Lab/tessryn/issues/8).
+
+The client presents a 128-byte submission in its private mailbox and an
+eight-byte payload in RDX. A submission claiming the wrong owner must fail
+before consuming request ID 1. The client then checks every terminal status
+and returned value. The service receives the request ID in RCX and a private
+copy of the input in RDX. It increments the input and traps to reply.
+
+| Request | Expected observation |
+| --- | --- |
+| 1 | Domain 2 returns 41 for input 40. |
+| 2 | The client cancels before dispatch. The service sees no work and the client gets no output. |
+| 3 | Domain 2 executes the declared invalid instruction. Restart is refused until the peer fault is reported and the request drains. |
+| 4 | Domain 3 returns 71 for input 70. The old service identity cannot dispatch. |
+
+After the client confirms the second reply, all three domains must have zero
+user mappings and zero page charges. The runner checks five matching build
+artifacts, the original trap frames against the linked programs, all four
+outcomes and ordered teardown. Keep the output directory private. Each run
+requires a fresh directory.
+
+```sh
+python3 tools/setup_toolchain.py --jobs 4
+python3 tools/setup_k02_toolchain.py
+python3 tools/setup_uefi.py
+python3 -m unittest discover -s tests -p 'test_k04_channel.py' -v
+python3 tools/run_k04_channel.py --out build/k04-smoke --allow-qemu
+```
+
+The smoke test checks one serialized sequence with one request outstanding
+at a time. Ring saturation and running cancellation are covered by host tests.
+The guest does not expose a general SDK or qualify physical hardware,
+durable services, remote clients or inference performance.
