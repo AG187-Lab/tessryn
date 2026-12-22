@@ -148,6 +148,23 @@ pub fn run(handoff: &crate::uefi::Handoff) -> ! {
         ),
         "channel-register",
     );
+    let info = checked(memory.region_info(CLIENT, region), "channel-backing");
+    if info.charge_owner != CLIENT
+        || info.backing.start() != buffer.physical_start
+        || info.committed_pages != 1
+        || info.reserved_pages != 0
+    {
+        fail("channel-backing-owner");
+    }
+    record("REGISTER", || {
+        n("owner", info.charge_owner);
+        x("frame", info.backing.start());
+        n("length", buffer.length);
+        n(
+            "charged",
+            checked(memory.accounting(CLIENT), "channel-account").charged_pages,
+        );
+    });
     let mut client = task(0);
     client.saved.registers[3] = packed(region);
     client.saved.registers[2] = packed(CONFIG.completion);
@@ -288,10 +305,42 @@ pub fn run(handoff: &crate::uefi::Handoff) -> ! {
             n("status", result.status.into());
             n("milestone", result.milestone.into());
             n("output", output);
+            n("generation", result.ownership_generation.into());
         });
+        caller.saved.registers[14] = result.status.into();
+        caller.saved.registers[12] = output;
+        save(0, caller);
+        if id == 2 {
+            // Let the client try the same slice after observing cancellation,
+            // while its previous lease is still fenced. A free ring slot alone
+            // must not allow reuse. Only the supervisor can acknowledge drain.
+            caller = enter_endpoint(0);
+            let retry = descriptor(&caller);
+            if caller.saved.vector != 128
+                || caller.saved.registers[14] != 1
+                || retry != tessryn_channel::encode_submission(CONFIG, 3, region, 0, 8)
+                || ch.submit(caller.domain, &retry) != Err(ChannelError::Memory(MemoryError::Busy))
+            {
+                fail("channel-premature-reuse");
+            }
+            caller.saved.registers[14] = abi::STATUS_BACKPRESSURE.into();
+            caller.saved.registers[12] = 0;
+            save(0, caller);
+            record("BUSY", || {
+                n("held", id);
+                n("rejected", 3);
+                n("status", abi::STATUS_BACKPRESSURE.into());
+            });
+        }
         // The only consumer has trapped, or the queued operation was never
         // dispatched. No endpoint, device or remote CPU has a buffer mapping.
         checked(ch.quiesce(id), "channel-drain");
+        let account = checked(ch.memory().accounting(CLIENT), "channel-drain-account");
+        record("DRAIN", || {
+            n("id", id);
+            n("charged", account.charged_pages);
+            n("committed", account.committed_pages);
+        });
         if id == 3 {
             service_index = 2;
             checked(ch.restart(task(service_index).domain), "channel-restart");
@@ -303,9 +352,6 @@ pub fn run(handoff: &crate::uefi::Handoff) -> ! {
                 n("new", 3);
             });
         }
-        caller.saved.registers[14] = result.status.into();
-        caller.saved.registers[12] = output;
-        save(0, caller);
     }
     let done = enter_endpoint(0);
     if done.saved.vector != 128 || done.saved.registers[14] != 3 {
@@ -317,6 +363,12 @@ pub fn run(handoff: &crate::uefi::Handoff) -> ! {
         save(i, t);
     }
     checked(memory.release(CLIENT, region), "channel-region-release");
+    let account = checked(memory.accounting(CLIENT), "channel-release-account");
+    record("RELEASE", || {
+        n("owner", CLIENT);
+        n("charged", account.charged_pages);
+        n("committed", account.committed_pages);
+    });
     retire_endpoints(handoff, memory, pages);
     if memory.allocated_pages() != 0 {
         fail("channel-leak");

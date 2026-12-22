@@ -109,11 +109,14 @@ copy of the input in RDX. It increments the input and traps to reply.
 | Request | Expected observation |
 | --- | --- |
 | 1 | Domain 2 returns 41 for input 40. |
-| 2 | The client cancels before dispatch. The service sees no work and the client gets no output. |
-| 3 | Domain 2 executes the declared invalid instruction. Restart is refused until the peer fault is reported and the request drains. |
+| 2 | The client cancels before dispatch and receives no output. Its first attempt to submit request 3 on the same bytes gets backpressure even though the ring has room. |
+| 3 | After drain the identical submission succeeds. Domain 2 executes the declared invalid instruction. Restart is refused until the peer fault is reported and the request drains. |
 | 4 | Domain 3 returns 71 for input 70. The old service identity cannot dispatch. |
 
-After the client confirms the second reply, all three domains must have zero
+The supervisor records the registered page separately from both private
+pages per domain. The client keeps all three page charges through each
+drain. Releasing the registered page leaves its stack and mailbox charged.
+After the client confirms the second reply and teardown finishes, all three domains must have zero
 user mappings and zero page charges. The runner checks five matching build
 artifacts, the original trap frames against the linked programs, all four
 outcomes and ordered teardown. Keep the output directory private. Each run

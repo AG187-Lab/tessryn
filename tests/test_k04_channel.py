@@ -15,7 +15,7 @@ def fixture():
     original, header = region_fixture()
     lines = original[:10]
     binding = {key: header[key] for key in ("kernel_header_hex", "kernel_imagebase_offset")}
-    binding["a"] = {"efi_rva": 0x4000, "returns": [108, 138, 169, 186, 217, 248, 266]}
+    binding["a"] = {"efi_rva": 0x4000, "returns": [108, 138, 177, 194, 225, 248, 279, 297]}
     binding["b"] = {"efi_rva": 0x5000, "returns": [16], "fault": 18}
     records = 0
 
@@ -49,27 +49,35 @@ def fixture():
               + " ".join(f"r{i}={number:#x}" for i, number in enumerate(registers))
               + " fp_sha256=3ab03a5a5ca4cbf464dc0327f798890b2cc43c64f925dd841de16f3796d63902")
 
+    event("REGISTER", "owner=1 frame=28672 length=8 charged=3")
     trap(1, 108, 1, 40)
     event("DENIED", "caller=1 status=3")
     trap(1, 138, 1, 40)
     event("ACCEPT", "id=1 input=40")
     trap(2, 16, 4, 41, 1)
-    event("RESULT", "id=1 service=2 status=0 milestone=2 output=41")
-    trap(1, 169, 1, 50)
+    event("RESULT", "id=1 service=2 status=0 milestone=2 output=41 generation=1")
+    event("DRAIN", "id=1 charged=3 committed=3")
+    trap(1, 177, 1, 50)
     event("ACCEPT", "id=2 input=50")
-    trap(1, 186, 2, 2)
-    event("RESULT", "id=2 service=2 status=10 milestone=5 output=0")
-    trap(1, 217, 1, 60)
+    trap(1, 194, 2, 2)
+    event("RESULT", "id=2 service=2 status=10 milestone=5 output=0 generation=0")
+    trap(1, 225, 1, 60)
+    event("BUSY", "held=2 rejected=3 status=14")
+    event("DRAIN", "id=2 charged=3 committed=3")
+    trap(1, 248, 1, 60)
     event("ACCEPT", "id=3 input=60")
     trap(2, 18, 4, 60, 3)
-    event("RESULT", "id=3 service=2 status=15 milestone=7 output=0")
+    event("RESULT", "id=3 service=2 status=15 milestone=7 output=0 generation=0")
+    event("DRAIN", "id=3 charged=3 committed=3")
     event("RESTART", "old=2 new=3")
-    trap(1, 248, 1, 70)
+    trap(1, 279, 1, 70)
     event("ACCEPT", "id=4 input=70")
     trap(3, 16, 4, 71, 4)
-    event("RESULT", "id=4 service=3 status=0 milestone=2 output=71")
-    trap(1, 266, 3, 71)
-    for domain, count in enumerate([7, 2, 1], 1):
+    event("RESULT", "id=4 service=3 status=0 milestone=2 output=71 generation=4")
+    event("DRAIN", "id=4 charged=3 committed=3")
+    trap(1, 297, 3, 71)
+    event("RELEASE", "owner=1 charged=2 committed=2")
+    for domain, count in enumerate([8, 2, 1], 1):
         for i, va in enumerate((0x100002000, 0x10000f000)):
             slot = (domain - 1) * 2 + i
             for phase in ("fence", "clear", "invalidate", "quiesce"):
@@ -84,7 +92,7 @@ class ChannelSmokeTests(unittest.TestCase):
     def test_complete_ordered_fixture(self):
         raw, binding = fixture()
         observed = channel.parse_transcript(raw, 33, b"", binding)
-        self.assertEqual(observed["traps"], 10)
+        self.assertEqual(observed["traps"], 11)
         self.assertEqual([row["status"] for row in observed["results"]], [0, 10, 15, 0])
         self.assertEqual([row["output"] for row in observed["results"]], [41, 0, 0, 71])
 
@@ -98,6 +106,22 @@ class ChannelSmokeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 channel.parse_transcript(data, code, diagnostics, binding)
 
+    def test_ownership_denial_and_release_are_distinct_from_terminal_results(self):
+        raw, binding = fixture()
+        for before, after in (
+            (b"frame=28672 length=8", b"frame=8192 length=8"),
+            (b"owner=1 frame=28672", b"owner=2 frame=28672"),
+            (b"held=2 rejected=3 status=14", b"held=2 rejected=3 status=0"),
+            (b"output=0 generation=0", b"output=0 generation=2"),
+            (b"output=71 generation=4", b"output=71 generation=1"),
+            (b"id=2 charged=3 committed=3", b"id=2 charged=2 committed=2"),
+            (b"owner=1 charged=2 committed=2", b"owner=1 charged=3 committed=3"),
+        ):
+            with self.subTest(field=before):
+                self.assertIn(before, raw)
+                with self.assertRaises(ValueError):
+                    channel.parse_transcript(raw.replace(before, after), 33, b"", binding)
+
     def test_request_fault_restart_and_retirement_mutations(self):
         raw, binding = fixture()
         for before, after in (
@@ -110,7 +134,7 @@ class ChannelSmokeTests(unittest.TestCase):
             (b"old=2 new=3", b"old=2 new=2"), (b"service=3", b"service=2"),
             (b"output=71", b"output=70"), (b"phase=fence", b"phase=clear"),
             (b"lease_generation=1", b"lease_generation=2"), (b"leaves=0", b"leaves=1"),
-            (b"traps=7", b"traps=8"), (b"allocated=0", b"allocated=1"),
+            (b"traps=8", b"traps=7"), (b"allocated=0", b"allocated=1"),
             (b"status=15", b"status=15 status=15"),
         ):
             with self.subTest(field=before):
@@ -129,6 +153,43 @@ class ChannelSmokeTests(unittest.TestCase):
             self.assertNotEqual(changed, raw)
             with self.assertRaises(ValueError):
                 channel.parse_transcript(changed, 33, b"", binding)
+
+    def test_handoff_matches_fixed_loader_allocations_and_reserved_pages(self):
+        raw, binding = fixture()
+        for before, after in (
+            (b"map_start=0xe0e6000", b"map_start=0xe0e5000"),
+            (b"stack_end=0xe116000", b"stack_end=0xe117000"),
+            (b"scratch=0x100000 ", b"scratch=0x7000 "),
+            (b"free_pages=53310", b"free_pages=65536"),
+            (b"address=0xfad3522", b"address=0x100001"),  # scratch page
+            (b"address=0xfad3522", b"address=0x1fff"),    # client stack
+        ):
+            with self.subTest(field=before), self.assertRaises(ValueError):
+                channel.parse_transcript(raw.replace(before, after), 33, b"", binding)
+        # A self-consistent stack and retirement record still cannot use the VGA window.
+        changed = raw.replace(b"stack=4096 ", b"stack=655360 ").replace(b"frame=4096 ", b"frame=655360 ")
+        with self.assertRaises(ValueError):
+            channel.parse_transcript(changed, 33, b"", binding)
+
+    def test_every_firmware_attempt_must_fit_the_retained_map(self):
+        raw, binding = fixture()
+        start = raw.index(b"TESSRYN_K01_LIVE_RANGES")
+        end = raw.index(b"TESSRYN_K01_EXIT_BOOT_SERVICES_OK")
+        retry = (raw[:end] + b"TESSRYN_K01_EXIT_BOOT_SERVICES_RETRY\n"
+                 + raw[start:].replace(b"attempt=1", b"attempt=2"))
+        self.assertEqual(channel.parse_transcript(retry, 33, b"", binding),
+                         channel.parse_transcript(raw, 33, b"", binding))
+        for data in (raw, retry):
+            changed = data.replace(b"descriptors=118 ", b"descriptors=4096 ", 1)
+            with self.assertRaises(ValueError):
+                channel.parse_transcript(changed, 33, b"", binding)
+
+    def test_domain_roots_follow_the_kernel_array_even_if_traps_are_relabelled(self):
+        raw, binding = fixture()
+        second, third = b"root=0xe00b000", b"root=0xe01c000"
+        changed = raw.replace(second, b"root=swap").replace(third, second).replace(b"root=swap", third)
+        with self.assertRaises(ValueError):
+            channel.parse_transcript(changed, 33, b"", binding)
 
     def test_retained_logs_must_match_captured_bytes_even_with_new_hashes(self):
         with tempfile.TemporaryDirectory() as name:

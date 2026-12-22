@@ -48,7 +48,14 @@ region_program_a_start:
     mov qword ptr [rdi + 16], 3
     mov edx, 60
     mov eax, 1
-    int 0x80
+    int 0x80                     // the fenced slice still belongs to request 2
+    cmp rax, 14                  // backpressure, no new ID consumed
+    jne .Lclient_fail
+    test rdx, rdx
+    jne .Lclient_fail
+    mov edx, 60
+    mov eax, 1
+    int 0x80                     // retry the identical descriptor after drain
     cmp rax, 15                  // peer fault
     jne .Lclient_fail
     test rdx, rdx
