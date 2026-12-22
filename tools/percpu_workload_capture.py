@@ -123,8 +123,12 @@ def intake(bundle_path, registration_sha256, slot, selected_iso_sha256, capture_
     return result
 
 
-def verify(out, bundle_path, registration_sha256):
-    bundle = media.verify(bundle_path, registration_sha256)
+def _verify_packet(out, bundle, registration_sha256):
+    """Verify one packet against a freshly fully verified media manifest.
+
+    The caller must obtain bundle from media.verify with the reviewed pin;
+    this private helper does not validate the media directory itself.
+    """
     out = Path(out).absolute()
     retained = strict_json(regular_bytes(out / RECEIPT, 64 << 10))
     require(type(retained) is dict and type(retained.get("run")) is dict, "invalid capture receipt")
@@ -139,6 +143,11 @@ def verify(out, bundle_path, registration_sha256):
     finally:
         os.close(descriptor)
     return result
+
+
+def verify(out, bundle_path, registration_sha256):
+    bundle = media.verify(bundle_path, registration_sha256)
+    return _verify_packet(out, bundle, registration_sha256)
 
 
 def completed_capture_rejected(result):

@@ -42,18 +42,27 @@ def integer(value, lower, upper):
     return type(value) is int and lower <= value <= upper
 
 
-def directory_fd(path):
+def _directory_id(fd):
+    info = os.fstat(fd)
+    return info.st_dev, info.st_ino
+
+
+def directory_fd(path, *, excluded=()):
     path = path.absolute()
     require(".." not in path.parts, "directory path must be normalized")
-    fd = os.open(path.anchor, os.O_RDONLY | os.O_DIRECTORY)
+    fd = None
     try:
-        for part in path.parts[1:]:
+        for part in path.parts:
             child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-            os.close(fd)
+            if fd is not None:
+                os.close(fd)
             fd = child
+            if excluded:
+                require(_directory_id(fd) not in excluded, "output is inside an input directory")
         return fd
     except BaseException:
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
         raise
 
 
@@ -135,8 +144,17 @@ def fixture_input(jobs, quantum):
     return ("\n".join(lines) + "\n").encode("ascii")
 
 
-def write_new(path, data):
-    parent = directory_fd(path.parent)
+def write_new(path, data, *, outside=()):
+    # Check directory identities on the same no-follow walk used to create
+    # the file. Different spellings can name one directory on macOS.
+    excluded = set()
+    for root in outside:
+        descriptor = directory_fd(root)
+        try:
+            excluded.add(_directory_id(descriptor))
+        finally:
+            os.close(descriptor)
+    parent = directory_fd(path.parent, excluded=excluded)
     try:
         fd = os.open(path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
     finally:

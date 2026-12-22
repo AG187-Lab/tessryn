@@ -20,7 +20,7 @@ jobs:
         with:
           python-version: '3.14.6'
       - name: Test cancellation, lifecycle and evidence boundaries
-        run: python3 -m unittest tests.test_k03_native_arrival_lifecycle tests.test_k03_native_arrivals_protocol -v
+        run: python3 -m unittest tests.test_k03_native_arrival_lifecycle tests.test_k03_native_arrivals_protocol tests.test_percpu_phase_ledger -v
       - name: Install pinned compiler, host libraries and emulator
         run: |
           sudo apt-get update && sudo apt-get install -y build-essential pkg-config libglib2.0-dev ninja-build
@@ -42,12 +42,14 @@ jobs:
           fi
       - name: Export verified quantum results and directed cancellation witnesses
         run: |
-          python3 - <<'PY'
+          if ! python3 - >build/k03-native-arrivals-export.log 2>&1 <<'PY'
           import hashlib
           import json
           import os
           import re
           from pathlib import Path
+          from tools.percpu_phase_ledger import audit_packet
+          from tools.run_scheduled_arrivals import canonical, write_new
 
           packet = Path('build/k03-native-arrivals/ci')
           summary_bytes = (packet / 'summary.json').read_bytes()
@@ -71,6 +73,10 @@ jobs:
           source = summary['source']
           checked(summary['status'] == 'pass' and source['dirty'] is False and source['revision'] == os.environ['GITHUB_SHA'])
           checked(summary['registration_sha256'] == registration_sha256)
+          ledger = audit_packet(packet, registration_sha256)
+          checked(ledger['source'] == source)
+          ledger_bytes = canonical(ledger)
+          write_new(Path('build/k03-native-arrivals/phase-ledger.json'), ledger_bytes)
           schedule = [('directed', 4)] + [(case, quantum) for case in ('steady', 'burst', 'overload') for quantum in (4, 16, 16, 4)]
           attempts = []
           for number, ((case, quantum), attempt) in enumerate(zip(schedule, summary['attempts'], strict=True), 1):
@@ -111,10 +117,21 @@ jobs:
               'workload_sha256': hex_id(registration['workload_sha256'], 64),
               'in_slice_offers_by_quantum': {key: integer(summary['in_slice_offers_by_quantum'][key]) for key in ('4', '16')},
               'directed_witnesses': witnesses,
+              'phase_ledger': {
+                  **{key: ledger[key] for key in (
+                      'format', 'status', 'scope', 'attempt_count', 'sample_count', 'population_counts',
+                      'capture_authentication', 'physical_qualified', 'measurement_authorized',
+                      'policy_application_cost_measured', 'observer_cpu_cost_measured')},
+                  'report_sha256': hashlib.sha256(ledger_bytes).hexdigest(),
+              },
               'attempts': attempts,
           }
           Path('build/k03-native-arrivals/ci-evidence.json').write_text(json.dumps(evidence, indent=2, sort_keys=True) + '\n')
           PY
+          then
+            echo '::error::Native scheduled-arrival evidence export failed. Raw diagnostics are kept out of public logs.'
+            exit 1
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: k03-native-arrivals-evidence-summary
