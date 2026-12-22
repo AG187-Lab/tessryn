@@ -145,6 +145,50 @@ class ChannelSmokeTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         channel.retained_streams(out, refs, capture)
 
+    def test_replay_checks_rebuilt_inputs_and_recomputes_facts(self):
+        raw, binding = fixture()
+        expected = {"build": {"programs": binding}}
+        with tempfile.TemporaryDirectory() as name:
+            out = Path(name).resolve()
+            channel.write_json(out / "registration.json", expected)
+            (out / "stdout.log").write_bytes(raw)
+            (out / "stderr.log").write_bytes(b"")
+            packet = {"format": "tessryn-k04-channel-smoke/v1", "status": "pass", "scope": channel.SCOPE,
+                      "qualification": "not_established", "capture_authentication": "unverified_offline",
+                      "registration": channel.file_ref(out, out / "registration.json"),
+                      "execution": {"status": "completed", "returncode": 33, "elapsed_seconds": 1.0},
+                      "stdout": channel.file_ref(out, out / "stdout.log"),
+                      "stderr": channel.file_ref(out, out / "stderr.log"),
+                      "observations": channel.parse_transcript(raw, 33, b"", binding)}
+            channel.write_json(out / "result.json", packet)
+            with patch.object(channel, "_execute", side_effect=AssertionError("unexpected guest")):
+                self.assertEqual(channel.replay(out, expected), packet)
+            with self.assertRaisesRegex(ValueError, "registration differs"):
+                channel.replay(out, {"build": {}})
+            for change in ({"qualification": "qualified"}, {"status": "fail"},
+                           {"execution": {**packet["execution"], "elapsed_seconds": True}},
+                           {"execution": {**packet["execution"], "returncode": 35}},
+                           {"stdout": {**packet["stdout"], "path": "other.log"}},
+                           {"observations": {**packet["observations"], "allocated": False}}):
+                channel.write_json(out / "result.json", {**packet, **change})
+                with self.assertRaises(ValueError):
+                    channel.replay(out, expected)
+            # Even a recomputed hash cannot turn a changed reply into the expected trap sequence.
+            (out / "stdout.log").write_bytes(raw.replace(b"output=71", b"output=70"))
+            packet["stdout"] = channel.file_ref(out, out / "stdout.log")
+            channel.write_json(out / "result.json", packet)
+            with self.assertRaises(ValueError):
+                channel.replay(out, expected)
+
+    def test_replay_never_builds_from_a_dirty_or_external_packet(self):
+        with patch.object(channel, "source_identity", return_value={"dirty": True}), \
+                patch.object(channel, "compiler_profile") as profile, patch.object(channel, "_execute") as launch:
+            for path in (channel.ROOT / "build" / "packet", channel.ROOT / "packet"):
+                with self.assertRaises(ValueError):
+                    channel.verify(path)
+            profile.assert_not_called()
+            launch.assert_not_called()
+
     def test_opt_in_required_before_output_or_launch(self):
         with patch.object(channel, "fresh_output") as create, patch.object(channel, "run_bounded") as launch:
             for opt_in in (False, None, 1, "yes"):

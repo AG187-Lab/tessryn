@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+import math
 from pathlib import Path
 import re
 import struct
@@ -21,7 +23,7 @@ from tools.build_k02_region_service import compilation_sources, coff_regions, li
 from tools.g03.process import run_bounded
 from tools.k01_media import make_disk
 from tools.k02_region_protocol import (MAX_LOG_BYTES, PROFILE, digest, file_ref, fresh_output, read_ref,
-                                       regular_bytes, require, retain_private_error, write_json)
+                                       regular_bytes, require, retain_private_error, strict_json, write_json)
 from tools.k02_region_trace import ANY, CODE, REQUEST, STACK, TRAP_FIELDS, _Trace, _disjoint, _startup
 from tools.run_k02_native import launcher_command
 from tools.run_k02_region_service import qemu_command
@@ -31,7 +33,7 @@ SCOPE = "Single-CPU QEMU smoke test with fixed CPL3 programs and volatile memory
 TIMEOUT = 45
 CFG = ("k01_emulator", "k02_native", "k02_region_service", "k04_channel")
 ARTIFACTS = ("libtessryn_owned_memory.rlib", "libtessryn_channel.rlib", "kernel.obj", "BOOTX64.EFI", "boot.img")
-ERRORS = (OSError, ValueError, KeyError, TypeError, struct.error, subprocess.SubprocessError)
+ERRORS = (OSError, ValueError, KeyError, TypeError, struct.error, OverflowError, subprocess.SubprocessError)
 
 
 def program_binding(obj, efi):
@@ -265,6 +267,63 @@ def retained_streams(out, result, execution):
     return stdout, stderr
 
 
+def registration_for(out, source, profile, build):
+    return {"scope": SCOPE, "source": source, "profile": PROFILE, "build": build,
+            "toolchain": profile["toolchain"], "notices": copy_notices(out),
+            "command": qemu_command(), "timeout_seconds": TIMEOUT, "max_log_bytes": MAX_LOG_BYTES}
+
+
+def canonical(value):
+    # JSON values such as false and 0 must not compare equal.
+    return json.dumps(value, sort_keys=True, allow_nan=False, separators=(",", ":"))
+
+
+def replay(out, expected):
+    """Use only the rebuilt registration to select files and interpret the capture."""
+    raw = regular_bytes(out / "result.json", 1 << 20)
+    result = strict_json(raw)
+    require(type(result) is dict and set(result) == {"format", "status", "scope", "qualification",
+            "capture_authentication", "registration", "execution", "stdout", "stderr", "observations"}
+            and result["format"] == "tessryn-k04-channel-smoke/v1" and result["status"] == "pass"
+            and result["scope"] == SCOPE and result["qualification"] == "not_established"
+            and result["capture_authentication"] == "unverified_offline", "invalid channel smoke result")
+    execution = result["execution"]
+    require(type(execution) is dict and set(execution) == {"status", "returncode", "elapsed_seconds"}
+            and execution["status"] == "completed" and type(execution["elapsed_seconds"]) in (int, float)
+            and math.isfinite(execution["elapsed_seconds"]) and 0 <= execution["elapsed_seconds"] <= TIMEOUT,
+            "invalid channel execution")
+    for key, name in (("registration", "registration.json"), ("stdout", "stdout.log"), ("stderr", "stderr.log")):
+        row = result[key]
+        require(type(row) is dict and set(row) == {"path", "size_bytes", "sha256"} and row["path"] == name,
+                "unexpected channel evidence path")
+    registration = strict_json(read_ref(out, result["registration"], 4 << 20))
+    require(canonical(registration) == canonical(expected), "channel registration differs from rebuild")
+    observations = parse_transcript(read_ref(out, result["stdout"], MAX_LOG_BYTES), execution["returncode"],
+                                    read_ref(out, result["stderr"], MAX_LOG_BYTES), expected["build"]["programs"])
+    require(canonical(observations) == canonical(result["observations"]), "channel observations differ")
+    require(regular_bytes(out / "result.json", 1 << 20) == raw, "channel result changed during replay")
+    return result
+
+
+def verify(out):
+    """Rebuild clean checkout inputs without running the retained guest or trusting its commands."""
+    out = Path(out).absolute()
+    require(out.is_relative_to(ROOT / "build") and ".." not in out.parts, "expected a local build packet")
+    source = source_identity()
+    require(source["dirty"] is False, "replay requires the clean capture revision")
+    profile = compiler_profile()
+    with tempfile.TemporaryDirectory(prefix="k04-verify-", dir=ROOT / "build") as tmp:
+        work = Path(tmp)
+        build = build_twins(work, profile)
+        expected = registration_for(work, source, profile, build)
+        for notice in expected["notices"]:
+            read_ref(out, notice)
+        _check_inputs(out, build, profile["toolchain"]["setup"])
+        result = replay(out, expected)
+    require(source_identity() == source, "channel source changed during replay")
+    return result
+
+
 def run(out, *, allow_qemu=False):
     require(allow_qemu is True, "channel execution requires --allow-qemu")
     out = fresh_output(out)
@@ -276,9 +335,7 @@ def run(out, *, allow_qemu=False):
         setup = profile["toolchain"]["setup"]
         build = build_twins(out, profile)
         _check_inputs(out, build, setup)
-        registration = {"scope": SCOPE, "source": source, "profile": PROFILE, "build": build,
-                        "toolchain": profile["toolchain"], "notices": copy_notices(out),
-                        "command": qemu_command(), "timeout_seconds": TIMEOUT, "max_log_bytes": MAX_LOG_BYTES}
+        registration = registration_for(out, source, profile, build)
         write_json(out / "registration.json", registration)
         result["registration"] = file_ref(out, out / "registration.json")
         disk = next(row for row in build["artifacts"] if row["path"] == "boot.img")
@@ -305,11 +362,13 @@ def run(out, *, allow_qemu=False):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", type=Path, required=True, help="fresh private directory under build/")
-    parser.add_argument("--allow-qemu", action="store_true", required=True)
+    parser.add_argument("--out", type=Path, required=True, help="private packet under build/")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--allow-qemu", action="store_true", help="capture into a fresh output directory")
+    mode.add_argument("--verify", action="store_true", help="rebuild and replay an existing packet without QEMU")
     args = parser.parse_args(argv)
     try:
-        result = run(args.out, allow_qemu=args.allow_qemu)
+        result = verify(args.out) if args.verify else run(args.out, allow_qemu=args.allow_qemu)
     except ERRORS as error:
         parser.exit(1, "K04 smoke setup rejected: " + type(error).__name__ + "\n")
     print("K04 single-CPU QEMU smoke", result["status"], "(qualification not established)")

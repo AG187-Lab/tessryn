@@ -125,7 +125,14 @@ python3 tools/setup_k02_toolchain.py
 python3 tools/setup_uefi.py
 python3 -m unittest discover -s tests -p 'test_k04_channel.py' -v
 python3 tools/run_k04_channel.py --out build/k04-smoke --allow-qemu
+python3 tools/run_k04_channel.py --out build/k04-smoke --verify
 ```
+
+Replay requires the same clean revision and pinned tools. It rebuilds both
+images from the checkout, checks the retained artifacts against those builds
+and recomputes the observations from the original logs. It never executes
+commands or media supplied by the packet. Consistency checks cannot
+authenticate the machine or operator that recorded the capture.
 
 The smoke test checks one serialized sequence with one request outstanding
 at a time. Ring saturation and running cancellation are covered by host tests.
