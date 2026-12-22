@@ -13,7 +13,7 @@ from unittest import mock
 
 from tools import k03_smp_budget as tooling
 from tools import k03_smp_budget_protocol as protocol
-from tools.build_k03_smp_user import fault_entry_size
+from tools.build_k03_smp_user import block_entry_size, fault_entry_size
 
 
 class BudgetToolingTests(unittest.TestCase):
@@ -30,7 +30,7 @@ class BudgetToolingTests(unittest.TestCase):
         profile = {"linker": tooling.ROOT / "build/uefi/bin/rust-lld", "toolchain": {"rust_flags": [
             "--crate-name=tessryn_kernel", "--crate-type=bin", "-Clink-arg=/timestamp:0"]}}
         commands = tooling.expected_commands(profile)
-        self.assertEqual(list(commands), ["scheduler", "preempt", "late", "fault"])
+        self.assertEqual(list(commands), ["scheduler", "preempt", "late", "fault", "block_wake"])
         self.assertIn("--crate-type=rlib", commands["scheduler"])
         self.assertIn("--crate-name=tessryn_scheduler", commands["scheduler"])
         self.assertNotIn("-Clink-arg=/timestamp:0", commands["scheduler"])
@@ -45,7 +45,7 @@ class BudgetToolingTests(unittest.TestCase):
         paths = [row.strip() for row in block.split("path: |", 1)[1].splitlines() if row.strip()]
         self.assertEqual(len(paths), len(set(paths)))
         self.assertEqual(set(paths), {"build/k03-smp-budget/" + name for name in protocol.success_inventory()})
-        self.assertEqual(len(paths), 165)
+        self.assertEqual(len(paths), 182)
         self.assertIn("include-hidden-files: true", block)
         self.assertIn("if: success()", text)
         self.assertIn("path: build/k03-smp-budget/failure-summary.json", text.split("name: k03-smp-budget-failure-metadata", 1)[1])
@@ -59,6 +59,22 @@ class BudgetToolingTests(unittest.TestCase):
             changed[position] ^= 1
             with self.subTest(position=position), self.assertRaises(ValueError):
                 fault_entry_size(changed, 0, -2, -24)
+
+    def test_block_entry_binds_the_rejection_gate_and_saved_continuation(self):
+        # Relative entry at zero, failure UD2 at -2 and resumed loop at -24.
+        short = bytes.fromhex("66b82b00668ee84c396f0875f1f048ff07cd80ebd3")
+        near = bytes.fromhex("66b82b00668ee84c396f080f85edfffffff048ff07cd80e9ccffffff")
+        for code, continuation in ((short, 19), (near, 23)):
+            with self.subTest(branch_bytes=len(code)):
+                self.assertEqual(block_entry_size(code, 0, -2, continuation, -24), len(code))
+        for name, position in (("marker rejection target", 12), ("heartbeat", 15),
+                               ("gate opcode", 17), ("gate vector", 18), ("resume jump", 20)):
+            changed = bytearray(short); changed[position] ^= 1
+            with self.subTest(mutation=name), self.assertRaises(ValueError):
+                block_entry_size(changed, 0, -2, 19, -24)
+        for continuation in (18, 20):
+            with self.subTest(continuation=continuation), self.assertRaises(ValueError):
+                block_entry_size(short, 0, -2, continuation, -24)
 
     def test_reused_python_dependency_closure_is_explicit(self):
         pending = ["tools/k03_smp_budget.py", "tools/check_k03_smp_user_host.py"]
