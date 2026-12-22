@@ -85,7 +85,7 @@ def expected_dependencies():
 
 def coff_binding(obj, efi, case):
     """Bind the budget descriptor after PR68's full COFF and payload validation."""
-    inherited = inherited_coff_binding(obj, efi, "rendezvous", fault_entry=case == "fault")
+    inherited = inherited_coff_binding(obj, efi, "rendezvous", fault_entry=case == "fault", block_entry=case == "block_wake")
     _, _, _, table, count, _, _ = struct.unpack_from("<HHIIIHH", obj)
     strings = table + count * 18
     found, index = [], 0

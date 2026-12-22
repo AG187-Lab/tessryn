@@ -131,45 +131,56 @@ def _calibration(trace, cpu, clock, epoch):
 
 
 def _context(binding, case):
-    if case != "fault":
+    if case not in ("fault", "block_wake"):
         return context_binding(binding, "rendezvous")
-    from tools.build_k03_smp_user import fault_entry_size
+    from tools.build_k03_smp_user import block_entry_size, fault_entry_size
 
+    kind = "fault" if case == "fault" else "block"
+    labels = {"fault_start"} if case == "fault" else {"block_start", "after_block"}
     require(type(binding) is dict and type(binding.get("program")) is dict,
-        "SMP budget fault context binding incomplete")
+        f"SMP budget {kind} context binding incomplete")
     program = binding["program"]
     offsets, instructions = program.get("offsets"), program.get("instruction_bytes")
-    require(type(offsets) is dict and type(instructions) is dict and "fault_start" in offsets and "fault_start" in instructions,
-        "SMP budget compiled fault entry missing")
-    inherited = {**program, "offsets": {name: value for name, value in offsets.items() if name != "fault_start"},
-        "instruction_bytes": {name: value for name, value in instructions.items() if name != "fault_start"}}
+    require(type(offsets) is dict and type(instructions) is dict and labels <= offsets.keys() and labels <= instructions.keys(),
+        f"SMP budget compiled {kind} entry missing")
+    inherited = {**program, "offsets": {name: value for name, value in offsets.items() if name not in labels},
+        "instruction_bytes": {name: value for name, value in instructions.items() if name not in labels}}
     base, _ = context_binding({**binding, "program": inherited}, "rendezvous")
-    start, encoded = offsets["fault_start"], instructions["fault_start"]
+    start, encoded = offsets[kind + "_start"], instructions[kind + "_start"]
     require(type(start) is int and start == offsets["loop_end"] + 2
         and type(encoded) is str and re.fullmatch(r"(?:[0-9a-f]{2}){1,32}", encoded)
-        and instructions["loop_end"] == ("0f0b" + encoded)[:32], "SMP budget fault entry span differs")
+        and instructions["loop_end"] == ("0f0b" + encoded)[:32], f"SMP budget {kind} entry span differs")
     code = bytes.fromhex(encoded)
-    require(start + len(code) <= program["size_bytes"]
-        and fault_entry_size(code, 0, offsets["loop_end"] - start, offsets["peer_fault"] - start) == len(code),
-        "SMP budget fault entry instructions differ")
+    require(start + len(code) <= program["size_bytes"], f"SMP budget {kind} entry exceeds program")
+    if case == "fault":
+        require(fault_entry_size(code, 0, offsets["loop_end"] - start, offsets["peer_fault"] - start) == len(code),
+            "SMP budget fault entry instructions differ")
+    else:
+        after = offsets["after_block"]
+        require(type(after) is int and start < after < start + len(code)
+            and instructions["after_block"] == code[after - start:].hex()
+            and block_entry_size(code, 0, offsets["loop_end"] - start, after - start, offsets["loop_start"] - start) == len(code),
+            "SMP budget block entry or saved continuation differs")
     return base, program
 
 
-def _stop_trap(trace, cpu, lease, root, space, stack, program, heartbeat, *, fault):
+def _stop_trap(trace, cpu, lease, root, space, stack, program, heartbeat, *, fault, block=False):
     sentinel, marker = PROFILE["register_sentinel"] + cpu, PROFILE["marker_seed"] + cpu
     frame = space["trap_end"] - PROFILE["trap_frame_bytes"]
     fp = frame - PROFILE["fp_bytes"]
     fault_address = PROFILE["peer"] + 4096
-    row = _integers(trace.service("TRAP", {"cpu": cpu, "stage": "fault" if fault else "timer",
-        "vector": 14 if fault else VECTOR, "error": 4 if fault else 0,
-        "rip": PROFILE["user_code"] + program["offsets"]["peer_fault"] if fault else ANY,
+    synchronous = fault or block
+    rip = PROFILE["user_code"] + program["offsets"]["peer_fault" if fault else "after_block"] if synchronous else ANY
+    row = _integers(trace.service("TRAP", {"cpu": cpu, "stage": "fault" if fault else "block" if block else "timer",
+        "vector": 14 if fault else 128 if block else VECTOR, "error": 4 if fault else 0,
+        "rip": rip,
         "cs": 0x33, "rflags": ANY, "rsp": PROFILE["user_stack"] + 4096 - 16, "ss": 0x2b,
         "cr2": fault_address if fault else ANY,
         "frame": frame, "fp": fp, "root": space["root"], "apic": space["apic"], "r12": sentinel, "r13": marker,
-        "xmm0lo": sentinel, "xmm0hi": marker, "isr_before": 0 if fault else IRQ_BIT, "isr_after": 0, "generation": lease,
+        "xmm0lo": sentinel, "xmm0hi": marker, "isr_before": 0 if synchronous else IRQ_BIT, "isr_after": 0, "generation": lease,
         "marker": marker, "heartbeat": heartbeat, "kernel_rsp": ANY, "kernel_cr3": root, "gpr": ANY, "fp_image": ANY}),
         "stage", "gpr", "fp_image")
-    require((fault or row["rip"] - PROFILE["user_code"] - program["offsets"]["loop_start"] in (0, 4, 6))
+    require((synchronous or row["rip"] - PROFILE["user_code"] - program["offsets"]["loop_start"] in (0, 4, 6))
         and row["rflags"] & 0x202 == 0x202 and row["rflags"] & ~0x10ad7 == 0 and space["trap_start"] <= fp
         and row["kernel_rsp"] % 16 == 0 and stack[0] <= row["kernel_rsp"] <= stack[1] - 576,
         "SMP budget actual CPL3 stop/frame/continuation escaped its CPU")
@@ -177,6 +188,9 @@ def _stop_trap(trace, cpu, lease, root, space, stack, program, heartbeat, *, fau
         # Equal-marker CMP clears CF; INC 0->1 clears the arithmetic flags.
         # The page fault pushes RF=1 in the saved hardware frame.
         require(row["rflags"] == 0x10202, "SMP budget fault flags differ from the bound instruction path")
+    if block:
+        # The same CMP/INC path reaches INT128, which does not set fault RF.
+        require(row["rflags"] == 0x202, "SMP budget block flags differ from the bound instruction path")
     require(type(row["gpr"]) is str and re.fullmatch(r"[0-9a-f]{240}", row["gpr"])
         and type(row["fp_image"]) is str and re.fullmatch(r"[0-9a-f]{1024}", row["fp_image"]), "SMP budget full GPR or legacy FP image missing")
     rsi = fault_address if fault else PROFILE["peer"]
@@ -202,9 +216,11 @@ def _timer(trace, case, number, cpu, start, epoch, hard, resume, before):
     target = SCENARIOS[case].timer_ns * (AP_TIMER_MULTIPLIER if cpu == 1 else 1)
     initial = (target + DIVIDER - 1) // DIVIDER
     fault = case == "fault" and cpu == 0
+    block = case == "block_wake" and number == 1 and cpu == 0
+    synchronous = fault or block
     timer = _integers(_budget(trace, "TIMER", {"round": number, "cpu": cpu, "lease": number,
         **_any("arm_before", "arm_after", "entry", "capture", "retired", "peer_heartbeat", "heartbeat_after"),
-        "initial": initial, "current": ANY if fault else 0, "irr_before": 0, "isr_before": 0 if fault else IRQ_BIT,
+        "initial": initial, "current": ANY if synchronous else 0, "irr_before": 0, "isr_before": 0 if synchronous else IRQ_BIT,
         "irr_after": 0, "isr_after": 0,
         "lvt_before": VECTOR, "lvt_after": 0x10000 | VECTOR, "retire_count": 0,
         "resume_rip": resume, "heartbeat_before": before}))
@@ -214,15 +230,16 @@ def _timer(trace, case, number, cpu, start, epoch, hard, resume, before):
         and timer["heartbeat_after"] > before
         and (timer["retired"] - start) * TICK_NS <= PROFILE["timeout_ns"],
         "SMP budget timer entry, real one-shot expiry, or retirement bracket differs")
-    if fault:
+    if synchronous:
+        kind = "fault" if fault else "block"
         require(timer["capture"] < early and 0 < timer["current"] <= initial
-            and timer["heartbeat_after"] == before + 1, "SMP budget fault did not drain a live countdown after one user heartbeat")
+            and timer["heartbeat_after"] == before + 1, f"SMP budget {kind} did not drain a live countdown after one user heartbeat")
         # The LAPIC count read falls between the trap clock sample and retirement.
         elapsed = (initial - timer["current"]) * DIVIDER
         lower = (timer["capture"] - timer["arm_after"]) * TICK_NS
         upper = (timer["retired"] - timer["arm_before"]) * TICK_NS
         require(lower - ROUNDING_NS <= elapsed <= upper + ROUNDING_NS,
-            "SMP budget fault countdown contradicts its HPET bracket")
+            f"SMP budget {kind} countdown contradicts its HPET bracket")
     else:
         require(timer["capture"] >= early, "SMP budget timer did not reach expiry")
     if case != "late":
@@ -247,11 +264,13 @@ def parse_transcript(case, data, returncode, stderr, binding):
     spaces = _spaces(trace, apics, image, owned, program)
     calibration = [_calibration(trace, cpu, clock, epoch) for cpu in (0, 1)]
     scenario = SCENARIOS[case]; cap = scenario.cap_ns
-    fault = case == "fault"
+    fault, block_wake = case == "fault", case == "block_wake"
     consumed = reserved = 0; task_time = [0, 0]; previous_retired = epoch; previous_heartbeat = [0, 0]
-    resume = [PROFILE["user_code"] + program["offsets"][entry] for entry in ("fault_start" if fault else "bsp_start", "bsp_start")]
-    clipped = 0; overlap_ticks = []; reconciliations = []; denied = False; fault_peer = None
+    resume = [PROFILE["user_code"] + program["offsets"][entry]
+        for entry in ("fault_start" if fault else "block_start" if block_wake else "bsp_start", "bsp_start")]
+    clipped = 0; overlap_ticks = []; reconciliations = []; denied = False; fault_peer = block_peer = blocked = wake = None
     for number in range(1, scenario.rounds + 1):
+        blocking = block_wake and number == 1
         grants = []; temporary = 0
         for cpu in (0, 1):
             grant = min(scenario.quantum_ns, cap - task_time[cpu], cap - consumed - temporary)
@@ -274,20 +293,22 @@ def parse_transcript(case, data, returncode, stderr, binding):
         for cpu in (0, 1):
             timer = _timer(trace, case, number, cpu, start, epoch, hard[cpu], resume[cpu], previous_heartbeat[cpu])
             resume[cpu] = _stop_trap(trace, cpu, number, root, spaces[cpu], stacks[cpu], program,
-                timer["heartbeat_after"], fault=fault and cpu == 0)
+                timer["heartbeat_after"], fault=fault and cpu == 0, block=blocking and cpu == 0)
             timers.append(timer)
         bsp, ap = timers; earliest_ap, _ = _expiry(ap)
         require(ap["entry"] <= bsp["arm_before"] and bsp["capture"] + ROUNDING_NS // TICK_NS < earliest_ap
             and batch["ap_ready_heartbeat"] <= bsp["peer_heartbeat"], "SMP budget actual overlapping CPL3 execution is not established")
         require(all(previous_heartbeat[cpu ^ 1] < timer["peer_heartbeat"] <= timers[cpu ^ 1]["heartbeat_after"]
             for cpu, timer in enumerate(timers)), "SMP budget peer progress does not belong to both active CPL3 loops")
-        if fault:
-            fault_peer = _integers(_budget(trace, "FAULT_PEER", {"round": number,
+        if fault or blocking:
+            progress = _integers(_budget(trace, "FAULT_PEER" if fault else "BLOCK_PEER", {"round": number,
                 **_any("baseline_sample", "baseline_heartbeat", "sample", "heartbeat")}))
-            require(bsp["retired"] <= fault_peer["baseline_sample"] <= fault_peer["sample"] < ap["capture"]
-                and fault_peer["sample"] + ROUNDING_NS // TICK_NS < earliest_ap
-                and bsp["peer_heartbeat"] <= fault_peer["baseline_heartbeat"] < fault_peer["heartbeat"] <= ap["heartbeat_after"],
-                "SMP budget peer did not progress after BSP fault retirement and before its own timer")
+            require(bsp["retired"] <= progress["baseline_sample"] <= progress["sample"] < ap["capture"]
+                and progress["sample"] + ROUNDING_NS // TICK_NS < earliest_ap
+                and bsp["peer_heartbeat"] <= progress["baseline_heartbeat"] < progress["heartbeat"] <= ap["heartbeat_after"],
+                "SMP budget peer did not progress after BSP synchronous retirement and before its own timer")
+            if fault: fault_peer = progress
+            else: block_peer = progress
         overlap_ticks.append(earliest_ap - bsp["capture"])
         previous_heartbeat = [timer["heartbeat_after"] for timer in timers]
         active = {0, 1}; order = sorted(active, key=lambda cpu: (timers[cpu]["retired"], cpu))
@@ -298,16 +319,27 @@ def parse_transcript(case, data, returncode, stderr, binding):
             task_time[cpu] += elapsed; consumed += elapsed; reserved -= grants[cpu]; active.remove(cpu)
             available = max(0, cap - consumed - reserved); peer = cpu ^ 1
             halted = int(case == "late")
-            state = "failed" if halted or (fault and cpu == 0) else "completed" if number == scenario.rounds else "runnable"
+            state = "failed" if halted or (fault and cpu == 0) else "blocked" if blocking and cpu == 0 \
+                else "completed" if number == scenario.rounds else "runnable"
             peer_lease, peer_reserved = (number, grants[peer]) if peer in active else (0, 0)
             accounting = {"consumed": consumed, "reserved": reserved, "available": available,
                 "halted": halted, "peer_lease": peer_lease, "peer_reserved": peer_reserved}
             _budget(trace, "ACCOUNT", {"round": number, "cpu": cpu, "lease": number, "retired": retired, "elapsed_ns": elapsed,
                 "state": state, **accounting})
             reconciliations.append({"round": number, "cpu": cpu, "charged_ns": elapsed, "state": state, **accounting})
-            if case in ("late", "fault") and index == 0:
+            if (case in ("late", "fault") or blocking) and index == 0:
                 _budget(trace, "DENY", {"round": number, "cpu": cpu, "reason": "no-runnable-task", **accounting}); denied = True
         previous_retired = max(timer["retired"] for timer in timers)
+        if blocking:
+            saved = {"consumed": task_time[0], "reserved": 0, "heartbeat": previous_heartbeat[0], "resume_rip": resume[0]}
+            blocked = _integers(_budget(trace, "BLOCKED", {"cpu": 0, **_any("start", "end"), **saved,
+                "stable": previous_heartbeat[0], "state": "blocked"}), "state")
+            require(previous_retired <= blocked["start"] <= blocked["end"]
+                and (blocked["end"] - blocked["start"]) * TICK_NS >= PROFILE["window_ns"],
+                "SMP budget blocked observation window differs")
+            wake = _integers(_budget(trace, "WAKE", {"cpu": 0, "task": 0, "task_generation": 1,
+                "at": blocked["end"], "state": "runnable", **saved}), "state")
+            previous_retired = wake["at"]
     require(clipped == scenario.rounds and reserved == 0 and sum(task_time) == consumed
         and (consumed > cap if case == "late" else consumed < cap), "SMP budget required shared clipping/full charging absent")
     stop = _integers(_budget(trace, "STOP", {"ap_ack": 1, **_any("start", "end"), "cpu0": previous_heartbeat[0],
@@ -315,7 +347,7 @@ def parse_transcript(case, data, returncode, stderr, binding):
     require(previous_retired <= stop["start"] and (stop["end"] - stop["start"]) * TICK_NS >= PROFILE["window_ns"],
         "SMP budget terminal AP ownership or stable observation window differs")
     for cpu in (0, 1): trace.service("PAYLOAD", {"cpu": cpu, "phase": "after", "sha256": program["sha256"]})
-    irq_count = 1 if fault else 2 * scenario.rounds
+    irq_count = 2 * scenario.rounds - int(fault or block_wake)
     _budget(trace, "PASS", {"cpus": 2, "rounds": scenario.rounds, "irqs": irq_count,
         "consumed": consumed, "reserved": 0, "halted": int(case == "late"), "retained": "all"})
     require(trace.index == len(trace.rows), "SMP budget trailing or unknown evidence")
@@ -326,4 +358,5 @@ def parse_transcript(case, data, returncode, stderr, binding):
         "reserved_ns": 0, "halted": case == "late", "denied_redispatch": denied, "reconciliation": reconciliations,
         "terminal_heartbeats": previous_heartbeat, "stop_window_ns": (stop["end"] - stop["start"]) * TICK_NS,
         "retained": "all", "capture_authentication": "unverified_offline",
-        **({"fault_peer_progress": fault_peer} if fault else {})}
+        **({"fault_peer_progress": fault_peer} if fault else {}),
+        **({"block_peer_progress": block_peer, "blocked": blocked, "wake": wake} if block_wake else {})}

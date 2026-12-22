@@ -228,6 +228,19 @@ smp_user_budget_fault_start:
     lock inc qword ptr [rdi]
     jmp smp_user_peer_fault
 .endif
+.if {smp_budget_block}
+.global smp_user_budget_block_start
+smp_user_budget_block_start:
+    mov ax, 0x2b
+    mov gs, ax
+    cmp qword ptr [rdi + 8], r13
+    jne smp_user_bad
+    lock inc qword ptr [rdi]
+    int 128
+.global smp_user_budget_after_block
+smp_user_budget_after_block:
+    jmp smp_user_loop_start
+.endif
     .org smp_user_program_start + 4096
 .global smp_user_program_end
 smp_user_program_end:

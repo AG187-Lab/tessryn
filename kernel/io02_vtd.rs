@@ -69,7 +69,7 @@ impl Tables {
         Ok(())
     }
 
-    #[cfg(any(io02_nvme_dma_test, test))]
+    #[cfg(any(all(io02_nvme_dma_test, not(io02_nvme_block_read)), test))]
     fn build_dma_test(
         &mut self,
         root: u64,
@@ -87,6 +87,26 @@ impl Tables {
         self.build(root, asq, acq, image)?;
         // The denied arm keeps the same target but removes device-write access.
         self.0[4 * PAGE_WORDS + 2] = data | if denied { 1 } else { 2 };
+        Ok(())
+    }
+
+    #[cfg(any(io02_nvme_block_read, test))]
+    fn build_block_read(
+        &mut self, root: u64, pages: [u64; 6], image: core::ops::Range<u64>,
+    ) -> Result<(), &'static str> {
+        let table_end = owned_end(root, TABLE_PAGES as u64 * PAGE_BYTES, &image)?;
+        // Validate the complete set before changing any table. Equal-sized,
+        // aligned pages overlap only when their starting addresses are equal.
+        for (index, page) in pages.iter().enumerate() {
+            let end = owned_end(*page, PAGE_BYTES, &image)?;
+            if (*page < table_end && root < end) || pages[..index].contains(page) {
+                return Err("vtd-block-page-alias");
+            }
+        }
+        self.build(root, pages[0], pages[1], image)?;
+        for (index, page) in pages.into_iter().enumerate().skip(2) {
+            self.0[4 * PAGE_WORDS + index] = page | if index == 3 { 1 } else { 2 };
+        }
         Ok(())
     }
 
@@ -303,7 +323,7 @@ pub fn run(handoff: &crate::uefi::Handoff, asq: u64, acq: u64) -> Result<(), &'s
     Ok(())
 }
 
-#[cfg(all(io02_nvme_dma_test, not(test)))]
+#[cfg(all(io02_nvme_dma_test, not(io02_nvme_block_read), not(test)))]
 pub fn activate_dma_test(
     handoff: &crate::uefi::Handoff,
     asq: u64,
@@ -326,6 +346,28 @@ pub fn activate_dma_test(
     if !result.active {
         return Err("dma-vtd-translation-unavailable");
     }
+    crate::diagnostics::print(format_args!(
+        "TESSRYN_IO02_VTD status=ready base={base:#010x} sid=0x0100 root={:#018x} gsts={:#010x} bme=0\n",
+        result.root, result.gsts,
+    ));
+    Ok(result.root)
+}
+
+#[cfg(all(io02_nvme_block_read, not(test)))]
+pub fn activate_block_read(
+    handoff: &crate::uefi::Handoff, pages: [u64; 6],
+) -> Result<u64, &'static str> {
+    let base = handoff.vtd_base.filter(|base| *base == BASE).ok_or("vtd-mmio-profile")?;
+    // SAFETY: this one-shot BSP image owns the admitted remapper and CR3.
+    unsafe { crate::cpu::prepare_vtd_mmio(handoff, base) }?;
+    let result = configure(&mut Mmio(base as usize), || {
+        let tables = core::ptr::addr_of_mut!(ACTIVE_TABLES);
+        let root = tables.addr() as u64;
+        // SAFETY: all tables remain static and device-inaccessible through exit.
+        unsafe { &mut *tables }.build_block_read(root, pages, handoff.image.start..handoff.image.end)?;
+        Ok(root)
+    })?;
+    if !result.active { return Err("read-vtd-translation-unavailable"); }
     crate::diagnostics::print(format_args!(
         "TESSRYN_IO02_VTD status=ready base={base:#010x} sid=0x0100 root={:#018x} gsts={:#010x} bme=0\n",
         result.root, result.gsts,
@@ -383,6 +425,29 @@ mod tests {
             (2048, 0x130_001),
             (2049, 0x131_002),
         ]);
+    }
+
+    #[test]
+    fn block_read_maps_exactly_six_directional_pages_and_refuses_every_alias_before_mutation() {
+        let pages = [ASQ, ACQ, ACQ + PAGE_BYTES, ACQ + 2 * PAGE_BYTES,
+                     ACQ + 3 * PAGE_BYTES, ACQ + 4 * PAGE_BYTES];
+        let mut tables = Tables::empty();
+        tables.build_block_read(ROOT, pages, 0x100_000..0x200_000).unwrap();
+        let leaves = &tables.0[4 * PAGE_WORDS..];
+        assert_eq!(&leaves[..6], &[pages[0] | 1, pages[1] | 2, pages[2] | 2,
+                                 pages[3] | 1, pages[4] | 2, pages[5] | 2]);
+        assert!(leaves[6..].iter().all(|entry| *entry == 0));
+        for index in 0..6 {
+            for alias in [ROOT, ROOT + 4 * PAGE_BYTES, pages[(index + 1) % 6],
+                          pages[index] + 1, 0x200_000, u64::MAX & !4095] {
+                let mut invalid = pages;
+                invalid[index] = alias;
+                let mut tables = Tables::empty();
+                tables.0.fill(0x55aa);
+                assert!(tables.build_block_read(ROOT, invalid, 0x100_000..0x200_000).is_err());
+                assert!(tables.0.iter().all(|entry| *entry == 0x55aa));
+            }
+        }
     }
 
     #[test]
