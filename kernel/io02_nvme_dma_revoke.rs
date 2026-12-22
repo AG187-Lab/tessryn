@@ -2,6 +2,7 @@
 
 use super::{BUS_MASTER, COMPLETION_POLLS, CONFIGURATION, DATA_IOVA, DeviceIo,
             EXPECTED_FAULT, Register};
+use super::containment::{AttemptOutcome, CleanupOutcome};
 
 const SECOND_CID: u16 = 0x0038;
 const IOTLB_COMPLETED: u64 = 0x1200_0000_0000_0000;
@@ -39,7 +40,7 @@ fn bus_master_off(io: &mut impl DeviceIo, command: u16) -> Result<(), &'static s
 }
 
 fn transfer_pair(
-    io: &mut impl RevocationIo, command: u16, revoked: bool,
+    io: &mut impl RevocationIo, command: u16, revoked: bool, timeout_control: bool,
 ) -> Result<Observation, &'static str> {
     let first = super::execute(io.device(), command)?;
     bus_master_off(io.device(), command)?;
@@ -56,6 +57,9 @@ fn transfer_pair(
     // No mutation of queues, tables or payload occurs while the host captures
     // the actual first response. Only the fixed COM1 resume byte releases us.
     io.checkpoint(revoked)?;
+    // The dedicated timeout image never publishes a second command, including
+    // when a host unexpectedly supplies the ordinary release byte.
+    if timeout_control { return Err("revoke-control-unexpected-resume"); }
     if io.device().command() != command { return Err("revoke-checkpoint-bus-master"); }
     // A two-entry CQ is full after one unacknowledged completion. Advance its
     // head to 1 before posting the next command; its second slot still uses P=1.
@@ -106,19 +110,27 @@ fn transfer_pair(
     Ok(Observation { iotlb, cq_status: (cqe[3] >> 16) as u16, fsts, fault_lo, fault_hi })
 }
 
-fn cycle(io: &mut impl RevocationIo, revoked: bool) -> Result<Observation, &'static str> {
+fn attempt(
+    io: &mut impl RevocationIo, revoked: bool, timeout_control: bool,
+) -> AttemptOutcome<Observation> {
     let command = io.device().command();
     if command == u16::MAX || command & 6 != 2 || io.device().read(Register::Cc) != 0
         || io.device().read(Register::Csts) != 0 || io.device().fault() != (0, 0, 0)
     {
-        return Err("revoke-initial-state");
+        // Unknown initial state is refused without claiming attempted cleanup.
+        return AttemptOutcome::refused("revoke-initial-state");
     }
-    let completed = transfer_pair(io, command, revoked);
+    let operation = transfer_pair(io, command, revoked, timeout_control);
     // This also runs after UART, mapping, timeout and evidence failures. Clear
     // BME first, then disable/scrub only a known controller state. Retain every
     // page, table, RTADDR and TE bit through host termination on every path.
-    super::stop(io.device(), command)?;
-    let observed = completed?;
+    let cleanup = CleanupOutcome::from_result(super::stop(io.device(), command));
+    AttemptOutcome { operation, cleanup }
+}
+
+#[cfg(any(not(io02_nvme_dma_timeout), test))]
+fn cycle(io: &mut impl RevocationIo, revoked: bool) -> Result<Observation, &'static str> {
+    let observed = attempt(io, revoked, false).into_legacy()?;
     if io.device().fault() != (observed.fsts, observed.fault_lo, observed.fault_hi)
         || (revoked && !io.device().canary_unchanged())
         || (!revoked && !io.device().payload_valid())
@@ -126,6 +138,31 @@ fn cycle(io: &mut impl RevocationIo, revoked: bool) -> Result<Observation, &'sta
         return Err("revoke-final-evidence");
     }
     Ok(observed)
+}
+
+#[cfg(any(io02_nvme_dma_timeout, test))]
+fn timeout_result(
+    io: &mut impl RevocationIo, outcome: &AttemptOutcome<Observation>,
+) -> Result<(), &'static str> {
+    match outcome.cleanup {
+        CleanupOutcome::RetainedUnresolved { reason } => Err(reason),
+        CleanupOutcome::ControllerDisabledAdminRegistersCleared => match &outcome.operation {
+            Err("revoke-uart-resume-timeout") => {
+                if io.device().fault() != (0, 0, 0) || !io.device().payload_valid() {
+                    return Err("revoke-timeout-final-evidence");
+                }
+                Ok(())
+            }
+            Err(reason) => Err(*reason),
+            Ok(_) => Err("revoke-control-timeout-not-observed"),
+        },
+    }
+}
+
+#[cfg(test)]
+fn timeout_control(io: &mut impl RevocationIo) -> Result<(), &'static str> {
+    let outcome = attempt(io, false, true);
+    timeout_result(io, &outcome)
 }
 
 trait SerialIo {
@@ -244,14 +281,26 @@ pub(super) fn run(
     root: u64,
     data: u64,
 ) -> Result<(), &'static str> {
-    let revoked = cfg!(io02_dma_revoked);
-    let observed = cycle(&mut Hardware { device, handoff, asq, root, data }, revoked)?;
-    let case = if revoked { "revoked" } else { "retained" };
-    crate::diagnostics::print(format_args!(
-        "TESSRYN_IO02_DMA_REVOKE case={case} data={data:#018x} cid=0x0038 cq_status={:#06x} iotlb={:#018x} fsts={:#010x} fault_lo={:#018x} fault_hi={:#018x} bme=0\n",
-        observed.cq_status, observed.iotlb, observed.fsts, observed.fault_lo, observed.fault_hi,
-    ));
-    Ok(())
+    #[cfg(io02_nvme_dma_timeout)]
+    {
+        let mut io = Hardware { device, handoff, asq, root, data };
+        let outcome = attempt(&mut io, false, true);
+        // Emit both original outcomes even when cleanup or later evidence
+        // validation rejects the dedicated control. Never infer BME on failure.
+        crate::diagnostics::print(format_args!("{}\n", outcome.report()));
+        timeout_result(&mut io, &outcome)
+    }
+    #[cfg(not(io02_nvme_dma_timeout))]
+    {
+        let revoked = cfg!(io02_dma_revoked);
+        let observed = cycle(&mut Hardware { device, handoff, asq, root, data }, revoked)?;
+        let case = if revoked { "revoked" } else { "retained" };
+        crate::diagnostics::print(format_args!(
+            "TESSRYN_IO02_DMA_REVOKE case={case} data={data:#018x} cid=0x0038 cq_status={:#06x} iotlb={:#018x} fsts={:#010x} fault_lo={:#018x} fault_hi={:#018x} bme=0\n",
+            observed.cq_status, observed.iotlb, observed.fsts, observed.fault_lo, observed.fault_hi,
+        ));
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -271,13 +320,14 @@ mod tests {
         canary: bool,
         revoked: bool,
         fail: Option<&'static str>,
+        cleanup_failure: bool,
         events: Vec<Event>,
     }
     impl Fake {
         fn new() -> Self {
             Self { command: 0x402, registers: [0; 9], first: [0; 4], second: [0; 4],
                    fault: (0, 0, 0), payload: false, canary: true, revoked: false,
-                   fail: None, events: Vec::new() }
+                   fail: None, cleanup_failure: false, events: Vec::new() }
         }
         fn index(register: Register) -> usize {
             match register {
@@ -307,9 +357,14 @@ mod tests {
             match (register, value) {
                 (Register::Cc, CONFIGURATION) => self.registers[2] = 1,
                 (Register::Cc, _) => {
-                    self.registers[1] = 0;
-                    self.registers[2] = 0;
+                    if !self.cleanup_failure {
+                        self.registers[1] = 0;
+                        self.registers[2] = 0;
+                    } else {
+                        self.registers[1] = CONFIGURATION;
+                    }
                     if self.fail == Some("cleanup-canary") { self.canary = false; }
+                    if self.fail == Some("timeout-final-payload") { self.payload = false; }
                 }
                 (Register::SqTail, 1) => {
                     self.first = [0, 0, 1, 0x0001_0037];
@@ -349,6 +404,11 @@ mod tests {
             assert_eq!(self.registers[1], CONFIGURATION);
             self.events.push(Event::Checkpoint);
             if self.fail == Some("checkpoint") { return Err("injected-checkpoint"); }
+            if matches!(self.fail, Some("timeout" | "timeout-final-payload")) {
+                let mut serial = Uart { input: Vec::new(), errors: 0, statuses: 0 };
+                empty_receiver(&mut serial)?;
+                return wait_resume(&mut serial, 3);
+            }
             Ok(())
         }
         fn acknowledge_first(&mut self) {
@@ -407,8 +467,91 @@ mod tests {
     fn initial_unknown_state_does_not_mutate_or_submit() {
         let mut io = Fake::new();
         io.command |= BUS_MASTER;
-        assert_eq!(cycle(&mut io, true), Err("revoke-initial-state"));
+        let outcome = attempt(&mut io, true, false);
+        assert_eq!(outcome.operation, Err("revoke-initial-state"));
+        assert_eq!(outcome.cleanup,
+                   CleanupOutcome::RetainedUnresolved { reason: "revoke-initial-state" });
+        assert_eq!(outcome.into_legacy(), Err("revoke-initial-state"));
         assert!(io.events.is_empty());
+    }
+
+    #[test]
+    fn timeout_control_preserves_the_first_transfer_and_never_prepares_a_second() {
+        let mut io = Fake::new();
+        io.fail = Some("timeout");
+        let outcome = attempt(&mut io, false, true);
+        assert_eq!(outcome.operation, Err("revoke-uart-resume-timeout"));
+        assert_eq!(outcome.cleanup, CleanupOutcome::ControllerDisabledAdminRegistersCleared);
+        assert_eq!(io.first, [0, 0, 1, 0x0001_0037]);
+        assert_eq!(io.second, [0; 4]);
+        assert!(io.payload);
+        assert_eq!(io.fault, (0, 0, 0));
+        assert!(!io.events.iter().any(|event| matches!(event,
+            Event::Ack | Event::Update(_) | Event::Reset | Event::Prepare)));
+        assert!(!io.second_submitted());
+        io.assert_stopped();
+
+        let mut dedicated = Fake::new();
+        dedicated.fail = Some("timeout");
+        assert_eq!(timeout_control(&mut dedicated), Ok(()));
+        dedicated.assert_stopped();
+        assert!(!dedicated.second_submitted());
+
+        let mut ordinary = Fake::new();
+        ordinary.fail = Some("timeout");
+        assert_eq!(cycle(&mut ordinary, false), Err("revoke-uart-resume-timeout"));
+    }
+
+    #[test]
+    fn operation_and_cleanup_failures_remain_distinct_and_cleanup_takes_legacy_priority() {
+        let mut io = Fake::new();
+        io.fail = Some("timeout");
+        io.cleanup_failure = true;
+        let outcome = attempt(&mut io, false, true);
+        assert_eq!(outcome.operation, Err("revoke-uart-resume-timeout"));
+        assert_eq!(outcome.cleanup, CleanupOutcome::RetainedUnresolved {
+            reason: "dma-controller-transition-timeout",
+        });
+        assert_eq!(outcome.report().to_string(),
+            "TESSRYN_IO02_CONTAINMENT operation=control_timeout operation_reason=revoke-uart-resume-timeout cleanup=retained_unresolved cleanup_reason=dma-controller-transition-timeout dma_disposition=reserved_until_vm_exit bme=unresolved");
+        assert_eq!(outcome.into_legacy(), Err("dma-controller-transition-timeout"));
+        assert_eq!(io.command, 0x402);
+        assert_eq!(io.registers[1], CONFIGURATION);
+        assert_eq!(io.registers[3], super::super::AQA);
+        assert!(!io.second_submitted());
+
+        let mut dedicated = Fake::new();
+        dedicated.fail = Some("timeout");
+        dedicated.cleanup_failure = true;
+        assert_eq!(timeout_control(&mut dedicated), Err("dma-controller-transition-timeout"));
+    }
+
+    #[test]
+    fn timeout_control_rejects_resume_other_errors_and_changed_final_payload() {
+        for (failure, expected) in [(None, "revoke-control-unexpected-resume"),
+            (Some("checkpoint"), "injected-checkpoint"),
+            (Some("timeout-final-payload"), "revoke-timeout-final-evidence")]
+        {
+            let mut io = Fake::new();
+            io.fail = failure;
+            assert_eq!(timeout_control(&mut io), Err(expected));
+            assert!(!io.second_submitted());
+            io.assert_stopped();
+        }
+    }
+
+    #[test]
+    fn final_payload_rejection_preserves_the_attempted_operation_and_cleanup_report() {
+        let mut io = Fake::new();
+        io.fail = Some("timeout-final-payload");
+        let outcome = attempt(&mut io, false, true);
+        let report = outcome.report();
+        assert_eq!(timeout_result(&mut io, &outcome), Err("revoke-timeout-final-evidence"));
+        assert_eq!(outcome.operation, Err("revoke-uart-resume-timeout"));
+        assert_eq!(outcome.cleanup, CleanupOutcome::ControllerDisabledAdminRegistersCleared);
+        assert_eq!(outcome.report(), report);
+        assert!(!io.second_submitted());
+        io.assert_stopped();
     }
 
     #[test]

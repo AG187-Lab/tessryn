@@ -41,10 +41,35 @@ def fault_entry_size(code, entry, bad, fault):
     return branch(checked + len(increment), ((b"\xeb", 1), (b"\xe9", 4)), fault) - entry
 
 
-def coff_binding(obj, efi, case, *, fault_entry=False):
+def block_entry_size(code, entry, bad, after_block, loop):
+    """Bind the block gate and the saved INT128 continuation through its jump."""
+    prefix = bytes.fromhex("66b82b00668ee84c396f08")
+    require(0 <= entry and code.startswith(prefix, entry), "SMP user block entry setup differs")
+
+    def branch(at, encodings, target):
+        for opcode, width in encodings:
+            if code.startswith(opcode, at):
+                start = at + len(opcode)
+                end = start + width
+                require(end <= len(code) and end + int.from_bytes(code[start:end], "little", signed=True) == target,
+                    "SMP user block entry branch target differs")
+                return end
+        raise ValueError("SMP user block entry branch opcode differs")
+
+    checked = branch(entry + len(prefix), ((b"\x75", 1), (b"\x0f\x85", 4)), bad)
+    increment = bytes.fromhex("f048ff07")
+    require(code.startswith(increment, checked), "SMP user block entry heartbeat differs")
+    interrupt = checked + len(increment)
+    require(code[interrupt:interrupt + 2] == b"\xcd\x80" and after_block == interrupt + 2,
+        "SMP user block continuation is not after INT128")
+    return branch(after_block, ((b"\xeb", 1), (b"\xe9", 4)), loop) - entry
+
+
+def coff_binding(obj, efi, case, *, fault_entry=False, block_entry=False):
     """Bind inherited AP bootstrap and the original copied CPL3 program."""
     from tools.k03_smp_protocol import descriptor_bytes as bootstrap_descriptor
     from tools.k03_smp_user_protocol import DESCRIPTOR_SIZE
+    require(not (fault_entry and block_entry), "SMP user conditional entries are mutually exclusive")
     require(len(obj) >= 20, "SMP user COFF header truncated")
     machine, count, _, symbol_at, symbol_count, optional, _ = struct.unpack_from("<HHIIIHH", obj)
     strings = symbol_at + symbol_count * 18
@@ -71,6 +96,8 @@ def coff_binding(obj, efi, case, *, fault_entry=False):
         "smp_user_yield", "smp_user_after_yield", "smp_user_peer_fault", "smp_user_forged_fault"}
     if fault_entry:
         wanted.add("smp_user_budget_fault_start")
+    if block_entry:
+        wanted.update(("smp_user_budget_block_start", "smp_user_budget_after_block"))
     symbols, index = {}, 0
     while index < symbol_count:
         at = symbol_at + index * 18
@@ -119,7 +146,9 @@ def coff_binding(obj, efi, case, *, fault_entry=False):
     for name in wanted - {"K03_SMP_CONTRACT", "smp_trampoline_start", "smp_trampoline_end", "K03_SMP_USER_CONTRACT", "smp_user_program_start", "smp_user_program_end"}:
         section, offset = symbols[name]
         require(section == start[0] and start[1] <= offset < start[1] + 4096, "SMP user label escapes program page")
-        label = "fault_start" if name == "smp_user_budget_fault_start" else name.removeprefix("smp_user_")
+        special = {"smp_user_budget_fault_start": "fault_start", "smp_user_budget_block_start": "block_start",
+            "smp_user_budget_after_block": "after_block"}
+        label = special.get(name, name.removeprefix("smp_user_"))
         labels[label] = offset - start[1]
     require(labels["bsp_start"] == 0 and labels["warmup_end"] == labels["yield"]
         and all(code[labels[name]:labels[name] + 7] == bytes.fromhex("66b82b00668ee8") for name in ("bsp_start", "warmup_start")),
@@ -136,6 +165,11 @@ def coff_binding(obj, efi, case, *, fault_entry=False):
         entry, bad = labels["fault_start"], labels["loop_end"]
         require(entry == bad + 2 and code[bad:entry] == b"\x0f\x0b", "SMP user fault entry must follow the UD2 tail")
         lengths["fault_start"] = fault_entry_size(code, entry, bad, labels["peer_fault"])
+    if block_entry:
+        entry, bad = labels["block_start"], labels["loop_end"]
+        require(entry == bad + 2 and code[bad:entry] == b"\x0f\x0b", "SMP user block entry must follow the UD2 tail")
+        lengths["block_start"] = block_entry_size(code, entry, bad, labels["after_block"], labels["loop_start"])
+        lengths["after_block"] = entry + lengths["block_start"] - labels["after_block"]
     pe_info = inspect_pe(efi)
     pe = struct.unpack_from("<I", efi, 60)[0]
     optional = struct.unpack_from("<H", efi, pe + 20)[0]
