@@ -39,6 +39,7 @@ These documents record research, architectural decisions, implementation gates a
 | [IO01/IO02 NVMe VT-d setup](io02-nvme-vtd.md) | QEMU requester-domain activation and translation-capability refusal |
 | [NVMe allowed and denied DMA](io02-nvme-dma-test.md) | One controller Identify transfer with a writable or protected response page |
 | [NVMe DMA mapping revocation](io02-nvme-dma-revocation.md) | Direct before/after evidence for mapping removal after a completed transfer |
+| [NVMe DMA checkpoint timeout](io02-nvme-dma-timeout.md) | Expected control timeout after a completed transfer, with separate cleanup and retained-memory evidence |
 | [Fixed NVMe namespace discovery](io02-nvme-namespace.md) | Present/absent Identify Namespace controls for one read-only 8 MiB QEMU namespace |
 | [Evaluation evidence](evaluation-evidence.md) | Schemas, preregistration, holdouts and measurement rules |
 | [Research](research.md) | Dated primary sources, applicability and open questions |
