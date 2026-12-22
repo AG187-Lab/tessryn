@@ -10,7 +10,9 @@ Use the complete retained native scheduled-arrival packet and its independently
 reviewed registration digest. The ledger calls the existing full packet verifier,
 which checks source/build bindings, raw logs and workload replay. A standalone
 summary JSON is not an accepted CLI input. Failed or incomplete sweeps reject.
-The registration pin is checked around verification; output is a new file.
+The registration pin is checked around verification. Choose a new output
+file outside the packet. The writer checks each ancestor by directory
+identity, including alternate spellings on case-insensitive filesystems.
 
 ```sh
 python3 tools/percpu_phase_ledger.py \

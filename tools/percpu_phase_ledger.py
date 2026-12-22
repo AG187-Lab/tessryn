@@ -241,7 +241,7 @@ def main(argv=None):
                 "phase ledger output must be normalized and outside the input packet")
         report = canonical(audit_packet(packet, args.registration_sha256))
         require(len(report) <= MAX_REPORT_BYTES, "phase ledger report exceeds bound")
-        write_new(output, report)
+        write_new(output, report, outside=[packet])
     except native.ERRORS as error:
         print("per-CPU phase ledger rejected: " + type(error).__name__, file=sys.stderr)
         return 2

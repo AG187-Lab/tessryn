@@ -233,6 +233,27 @@ class PhasePacketBoundaryTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     ledger.audit_packet(self.packet, self.pin)
 
+    def test_cli_rejects_output_inside_packet_including_directory_aliases(self):
+        nested = self.packet / "nested"
+        nested.mkdir()
+        alias = self.root / "alias"
+        alias.symlink_to(self.packet, target_is_directory=True)
+        folded = self.packet.with_name("PACKET")
+        destinations = [self.packet, nested, nested / "..", alias, alias / "nested"]
+        if folded.exists() and folded.samefile(self.packet):
+            destinations.extend([folded, folded / "nested"])
+        args = ["--packet", str(self.packet), "--registration-sha256", self.pin]
+        with patch.object(ledger.native, "verify", side_effect=self.parser_verified_summary), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            for directory in destinations:
+                with self.subTest(directory=directory):
+                    out = directory / "report.json"
+                    self.assertEqual(ledger.main([*args, "--out", str(out)]), 2)
+                    self.assertFalse(out.exists())
+            sibling = self.packet.with_name("packet-report.json")
+            self.assertEqual(ledger.main([*args, "--out", str(sibling)]), 0)
+            self.assertEqual(json.loads(sibling.read_bytes())["registration_sha256"], self.pin)
+
     def test_cli_requires_new_output_and_preserves_existing_report(self):
         args = ["--packet", str(self.packet), "--registration-sha256", self.pin, "--out", str(self.out)]
         with patch.object(ledger.native, "verify", side_effect=self.parser_verified_summary), \
