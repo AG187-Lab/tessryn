@@ -6,6 +6,8 @@ Tessryn is designed to let servers and qualified laptops form a cluster, execute
 
 **Status as of December 22, 2026.** The original x86-64 UEFI kernel boots in QEMU/OVMF, runs isolated user programs, and enforces a shared CPU budget across two emulated CPUs. A separate AWS CPU trial recorded two kernel boots around an independent Linux recovery, with cleanup verified. [First kernel](design/first-kernel.md) · [AWS CPU evidence](design/aws-boot-and-recovery.md#observed-cpu-qualification)
 
+In a [single-CPU QEMU test](design/k04-registered-channel.md#single-cpu-service-exercise), a fixed client and a RAM-backed service ran in separate domains. After a deliberate fault, the kernel restarted the service in a fresh domain. The client received the expected reply to its next request.
+
 Tessryn can revoke a controller's DMA access to a page after a completed NVMe Identify command. In QEMU, a second command writes its response when the kernel retains the mapping. Removing the mapping and invalidating the IOMMU's translation cache leaves the page unchanged and produces the expected write fault. The kernel keeps the pages reserved through shutdown. [DMA revocation experiment](design/io02-nvme-dma-revocation.md)
 
 A [timeout test](design/io02-nvme-dma-timeout.md) withholds a control signal after Identify completes and checks controller shutdown without issuing a second command.
@@ -20,7 +22,7 @@ The UEFI selector passed eight optical-media controls in QEMU. The [campaign too
 
 ## Planned single-node first use
 
-The next first-use target is one model running locally on **one EC2 NVIDIA GPU instance** through Tessryn's own runtime and drivers. The instance profile, GPU access, firmware and recovery route, native driver/API path and model remain unqualified. A minimal stateless RAM-backed client/service proof would precede durable services and remote APIs. This is planning with no ETA; AWS trials and spending remain on hold. [Prerequisites and measurement gates](design/roadmap.md#planned-single-node-first-use)
+The next first-use target is one model running locally on **one EC2 NVIDIA GPU instance** through Tessryn's own runtime and drivers. The instance profile, GPU access, firmware and recovery route, native driver/API path and model remain unqualified. Durable services and remote APIs remain open. There is no ETA. AWS trials and spending remain on hold. [Prerequisites and measurement gates](design/roadmap.md#planned-single-node-first-use)
 
 ## The first product milestone
 
