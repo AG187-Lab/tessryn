@@ -41,6 +41,7 @@ These documents record research, architectural decisions, implementation gates a
 | [NVMe DMA mapping revocation](io02-nvme-dma-revocation.md) | Direct before/after evidence for mapping removal after a completed transfer |
 | [NVMe DMA checkpoint timeout](io02-nvme-dma-timeout.md) | Expected control timeout after a completed transfer, with separate cleanup and retained-memory evidence |
 | [Fixed NVMe namespace discovery](io02-nvme-namespace.md) | Present/absent Identify Namespace controls for one read-only 8 MiB QEMU namespace |
+| [Fixed NVMe block read](io02-nvme-block-read.md) | One read-only sector and an out-of-range control on a disposable QEMU namespace |
 | [Evaluation evidence](evaluation-evidence.md) | Schemas, preregistration, holdouts and measurement rules |
 | [Research](research.md) | Dated primary sources, applicability and open questions |
 | [Review findings](review.md) | Adversarial findings and their resolutions |
