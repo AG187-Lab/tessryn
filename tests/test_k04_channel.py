@@ -1,0 +1,139 @@
+"""Synthetic channel controls. No test below boots a guest or qualifies hardware."""
+
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from tests.test_k02_region_trace import fixture as region_fixture
+from tools import run_k04_channel as channel
+
+
+def fixture():
+    # Reuse a real K02 boot prefix and PE header. All channel steps are synthetic.
+    original, header = region_fixture()
+    lines = original[:10]
+    binding = {key: header[key] for key in ("kernel_header_hex", "kernel_imagebase_offset")}
+    binding["a"] = {"efi_rva": 0x4000, "returns": [108, 138, 169, 186, 217, 248, 266]}
+    binding["b"] = {"efi_rva": 0x5000, "returns": [16], "fault": 18}
+    records = 0
+
+    def event(kind, fields):
+        nonlocal records
+        lines.append(f"TESSRYN_K04_{kind} sequence={records} {fields}")
+        records += 1
+
+    event("PROFILE", "cpu_count=1 fsgsbase=0 pce=0 syscall=0 sysenter=0 fs_base=0 gs_base=0 "
+          "kernel_gs_base=0 ldtr=0 debug_enabled=0 osxsave=0 fp=legacy_fxsave")
+    roots = {1: 0xdffa000, 2: 0xe00b000, 3: 0xe01c000}
+    for domain, root in roots.items():
+        code = 0xdfdf000 if domain == 1 else 0xdfe0000
+        event("ENDPOINT", f"domain={domain} root={root:#x} code={code:#x} "
+              f"stack={(domain * 2 - 1) * 4096} mailbox={domain * 8192}")
+
+    def trap(domain, offset, action, value, request=0):
+        client, fault = domain == 1, offset == 18
+        registers = [0] * 15
+        registers[12:] = [value, request, action]
+        if client:
+            registers[2:4] = [0x100000009, 0x100000002]
+            registers[8:10] = [0x10000f000, 128]
+        flags = {108: 2, 18: 0x10046, 16: 3 if domain == 2 else 6}.get(offset, 0x46)
+        frame = (f"vector={6 if fault else 128} error=0 rip={0x100000000 + offset:#x} cs=0x33 "
+                 f"rflags={flags} rsp=0x100002ff0 cr2=0")
+        lines.append(f"TESSRYN_K01_EXCEPTION {frame}")
+        event("TRAP", f"task={domain - 1} domain={domain} root={roots[domain]:#x} {frame} ss=0x2b "
+              f"frame=0xe0d2030 trap_start=0xe0ca0e0 trap_end=0xe0d20e0 rdi={registers[8]} "
+              f"rsi={registers[9]} request_counter=0 "
+              + " ".join(f"r{i}={number:#x}" for i, number in enumerate(registers))
+              + " fp_sha256=3ab03a5a5ca4cbf464dc0327f798890b2cc43c64f925dd841de16f3796d63902")
+
+    trap(1, 108, 1, 40)
+    event("DENIED", "caller=1 status=3")
+    trap(1, 138, 1, 40)
+    event("ACCEPT", "id=1 input=40")
+    trap(2, 16, 4, 41, 1)
+    event("RESULT", "id=1 service=2 status=0 milestone=2 output=41")
+    trap(1, 169, 1, 50)
+    event("ACCEPT", "id=2 input=50")
+    trap(1, 186, 2, 2)
+    event("RESULT", "id=2 service=2 status=10 milestone=5 output=0")
+    trap(1, 217, 1, 60)
+    event("ACCEPT", "id=3 input=60")
+    trap(2, 18, 4, 60, 3)
+    event("RESULT", "id=3 service=2 status=15 milestone=7 output=0")
+    event("RESTART", "old=2 new=3")
+    trap(1, 248, 1, 70)
+    event("ACCEPT", "id=4 input=70")
+    trap(3, 16, 4, 71, 4)
+    event("RESULT", "id=4 service=3 status=0 milestone=2 output=71")
+    trap(1, 266, 3, 71)
+    for domain, count in enumerate([7, 2, 1], 1):
+        for i, va in enumerate((0x100002000, 0x10000f000)):
+            slot = (domain - 1) * 2 + i
+            for phase in ("fence", "clear", "invalidate", "quiesce"):
+                event("MAP_EVENT", f"domain={domain} phase={phase} va={va:#x} frame={(slot + 1) * 4096} "
+                      f"lease_slot={slot} lease_generation=1 charged={2 - i}")
+        event("FINAL", f"domain={domain} charged=0 leaves=0 traps={count}")
+    event("PASS", "requests=4 allocated=0")
+    return ("\n".join(lines) + "\n").encode("ascii"), binding
+
+
+class ChannelSmokeTests(unittest.TestCase):
+    def test_complete_ordered_fixture(self):
+        raw, binding = fixture()
+        observed = channel.parse_transcript(raw, 33, b"", binding)
+        self.assertEqual(observed["traps"], 10)
+        self.assertEqual([row["status"] for row in observed["results"]], [0, 10, 15, 0])
+        self.assertEqual([row["output"] for row in observed["results"]], [41, 0, 0, 71])
+
+    def test_result_markers_alone_cannot_validate_a_guest(self):
+        raw, binding = fixture()
+        for data, code, diagnostics in (
+            (raw, 35, b""), (raw, 33, b"warning"), (raw[:-1], 33, b""),
+            (raw + b"TESSRYN_K01_FAIL\n", 33, b""), (raw.splitlines()[-1] + b"\n", 33, b""),
+            (b"A" * channel.MAX_LOG_BYTES + raw, 33, b""),
+        ):
+            with self.assertRaises(ValueError):
+                channel.parse_transcript(data, code, diagnostics, binding)
+
+    def test_request_fault_restart_and_retirement_mutations(self):
+        raw, binding = fixture()
+        for before, after in (
+            (b"sequence=0 ", b"sequence=1 "), (b"caller=1 status=3", b"caller=1 status=0"),
+            (b"root=0xe01c000", b"root=0xe00b000"), (b"mailbox=8192", b"mailbox=4096"),
+            (b"task=0 domain=1", b"task=1 domain=2"), (b"rip=0x10000006c", b"rip=0x10000006d"),
+            (b"r2=0x100000009", b"r2=0x100000008"), (b"fp_sha256=3a", b"fp_sha256=2a"),
+            (b"r12=0x29", b"r12=0x28"), (b"input=50", b"input=51"),
+            (b"milestone=5", b"milestone=2"), (b"vector=6 ", b"vector=128 "),
+            (b"old=2 new=3", b"old=2 new=2"), (b"service=3", b"service=2"),
+            (b"output=71", b"output=70"), (b"phase=fence", b"phase=clear"),
+            (b"lease_generation=1", b"lease_generation=2"), (b"leaves=0", b"leaves=1"),
+            (b"traps=7", b"traps=8"), (b"allocated=0", b"allocated=1"),
+            (b"status=15", b"status=15 status=15"),
+        ):
+            with self.subTest(field=before):
+                self.assertIn(before, raw)
+                with self.assertRaises(ValueError):
+                    channel.parse_transcript(raw.replace(before, after), 33, b"", binding)
+
+    def test_opt_in_required_before_output_or_launch(self):
+        with patch.object(channel, "fresh_output") as create, patch.object(channel, "run_bounded") as launch:
+            for opt_in in (False, None, 1, "yes"):
+                with self.assertRaises(ValueError):
+                    channel.run(Path("build/unused"), allow_qemu=opt_in)
+            create.assert_not_called()
+            launch.assert_not_called()
+
+    def test_divergent_twins_rejected_before_launch(self):
+        with tempfile.TemporaryDirectory() as name, \
+                patch.object(channel, "compilation_sources", return_value={}), \
+                patch.object(channel, "build_one", side_effect=[{"a": 1}, {"a": 2}]), \
+                patch.object(channel, "run_bounded") as launch:
+            with self.assertRaisesRegex(ValueError, "twin builds differ"):
+                channel.build_twins(Path(name), {})
+            launch.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
