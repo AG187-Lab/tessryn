@@ -242,6 +242,10 @@ python3 tools/percpu_campaign_audit.py \
   --out build/physical-percpu/campaign-audit.json
 ```
 
+Choose a new report file outside the media bundle and every indexed
+capture packet. These directories have fixed file inventories. Omit
+`--out` to print the report to standard output.
+
 The auditor verifies the media bundle and each retained capture receipt.
 It reports missing boot slots, failed or retried attempts, reused receipts
 or nonempty captures, mixed declared origins and departures from the frozen

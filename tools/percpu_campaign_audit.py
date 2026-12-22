@@ -75,7 +75,7 @@ def _reused(attempts, field, *, nonempty=False):
     return [ordinals for ordinals in groups.values() if len(ordinals) > 1]
 
 
-def audit_campaign(bundle_path, registration_sha256, index_path):
+def audit_campaign(bundle_path, registration_sha256, index_path, *, out=None):
     """Verify every indexed packet and report all declared attempts.
 
     The index binds receipt bytes and declares their order. A complete report
@@ -125,7 +125,7 @@ def audit_campaign(bundle_path, registration_sha256, index_path):
     complete = diagnostics["order_matches"] and not any(
         value for key, value in diagnostics.items() if key != "order_matches"
     )
-    return {
+    result = {
         "format": FORMAT,
         "scope": SCOPE,
         "status": "complete" if complete else "review-required",
@@ -138,6 +138,11 @@ def audit_campaign(bundle_path, registration_sha256, index_path):
         "attempts": attempts,
         **diagnostics,
     }
+    if out is not None:
+        # Use the same verified index as the report, never a second parse.
+        packets = [index_path.parent / row["packet"] for row in index["attempts"]]
+        write_new(Path(out), canonical(result), outside=[bundle_path, *packets])
+    return result
 
 
 def main(argv=None):
@@ -146,15 +151,12 @@ def main(argv=None):
     parser.add_argument("--registration-sha256", required=True,
                         help="independently reviewed selector-probe registration digest")
     parser.add_argument("--index", type=Path, required=True)
-    parser.add_argument("--out", type=Path, help="write a new report file instead of stdout")
+    parser.add_argument("--out", type=Path, help="write a new report outside the media bundle and capture packets")
     args = parser.parse_args(argv)
     try:
-        result = audit_campaign(args.bundle, args.registration_sha256, args.index)
-        data = canonical(result)
+        result = audit_campaign(args.bundle, args.registration_sha256, args.index, out=args.out)
         if args.out is None:
-            sys.stdout.buffer.write(data)
-        else:
-            write_new(args.out, data)
+            sys.stdout.buffer.write(canonical(result))
     except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
         print(f"Campaign audit rejected: {type(error).__name__}", file=sys.stderr)
         return 2

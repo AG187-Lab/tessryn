@@ -4,6 +4,8 @@ These fixtures establish offline consistency only and never represent boots.
 """
 
 import copy
+from contextlib import redirect_stderr
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -313,6 +315,46 @@ class CampaignAuditTests(unittest.TestCase):
         self.index_path.write_bytes(encoded(index))
         rejected = subprocess.run(command, cwd=ROOT, capture_output=True, timeout=30)
         self.assertEqual(rejected.returncode, 2, rejected.stderr.decode())
+
+    def test_cli_report_preserves_all_verified_inventories(self):
+        self.index_path.write_bytes(encoded(self.index()))
+        command = ["--bundle", str(self.bundle), "--registration-sha256", self.registration_sha256,
+                   "--index", str(self.index_path)]
+        packet = self.root / self.entries[-1]["packet"]
+        for directory in (packet, self.bundle, self.bundle / "media"):
+            out = directory / "report.json"
+            with self.subTest(directory=directory), redirect_stderr(io.StringIO()):
+                self.assertEqual(campaign.main([*command, "--out", str(out)]), 2)
+                self.assertFalse(out.exists())
+        sibling = packet.parent / "report.json"
+        self.addCleanup(sibling.unlink, missing_ok=True)
+        self.assertEqual(campaign.main([*command, "--out", str(sibling)]), 0)
+        expected = campaign.audit_campaign(self.bundle, self.registration_sha256, self.index_path)
+        self.assertEqual(sibling.read_bytes(), encoded(expected))
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(campaign.main([*command, "--out", str(sibling)]), 2)
+        self.assertEqual(sibling.read_bytes(), encoded(expected))
+
+    def test_report_writer_rejects_directory_aliases_and_protects_existing_files(self):
+        packet = self.variants / "packet"
+        nested = packet / "nested"
+        nested.mkdir(parents=True)
+        alias = self.variants / "alias"
+        alias.symlink_to(packet, target_is_directory=True)
+        destinations = [packet, nested, alias, alias / "nested", nested / ".."]
+        folded = self.variants / "PACKET"
+        if folded.exists() and folded.samefile(packet):
+            destinations.extend([folded, folded / "nested"])
+        for directory in destinations:
+            with self.subTest(directory=directory), self.assertRaises((ValueError, OSError)):
+                campaign.write_new(directory / "report.json", b"report", outside=[packet])
+        self.assertEqual(list(nested.iterdir()), [])
+        self.assertFalse((packet / "report.json").exists())
+        sibling = self.variants / "packet-report.json"
+        campaign.write_new(sibling, b"original", outside=[packet])
+        with self.assertRaises(FileExistsError):
+            campaign.write_new(sibling, b"replacement", outside=[packet])
+        self.assertEqual(sibling.read_bytes(), b"original")
 
 
 if __name__ == "__main__":
