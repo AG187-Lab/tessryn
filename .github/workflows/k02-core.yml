@@ -23,6 +23,8 @@ jobs:
         run: python3 tools/setup_k02_toolchain.py
       - name: Execute ownership tests and compile repeated freestanding artifacts
         run: python3 tools/check_k02_core.py
+      - name: Exercise registered channel ownership and compile the freestanding example
+        run: python3 tools/check_k04_channel.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
