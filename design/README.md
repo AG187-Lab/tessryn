@@ -26,9 +26,10 @@ These documents record research, architectural decisions, implementation gates a
 | [Single-CPU timer preemption](k03-timer-preemption.md) | HPET/PIC interrupts, resumable CPL3 contexts, strict actual-time budgets and evidence requirements |
 | [Two-CPU kernel bootstrap](k03-smp-bootstrap.md) | ACPI admission, original INIT/SIPI, private AP CPU state, source-bound IPIs and retained-memory stop |
 | [Two-CPU user contexts](k03-smp-user.md) | Private CPL3 address spaces and contexts, authenticated peer interrupts, fault containment and validation gates |
-| [Two-CPU timers and shared budgets](k03-smp-budget.md) | Per-CPU preemption, serialized domain reservations, ordered stop accounting and late-stop containment |
+| [Two-CPU timers and shared budgets](k03-smp-budget.md) | Per-CPU preemption, serialized domain reservations, stop accounting, fault containment and coordinator-driven wakeup |
 | [Native scheduled admission](k03-native-arrivals.md) | One-worker CPL3 workload, absolute offers, cancellation and actual stop accounting |
-| [Physical per-CPU comparison](physical-percpu-comparison.md) | Physical admission, paired boot plan and offline campaign media preparation |
+| [Physical per-CPU comparison](physical-percpu-comparison.md) | Physical admission, media preparation and offline collection audit |
+| [Per-CPU workload phase ledger](percpu-phase-ledger.md) | Partition verified QEMU lease charges and separate observer intervals |
 | [In-kernel benchmark experiment](native-kernel-benchmarks.md) | Opt-in raw-counter guest observations, capture boundaries and hardware timing gates |
 | [Runtime benchmark experiments](runtime-benchmarks.md) | Actual timer capture intervals, bounded two-CPU contention fixtures and raw timing scope |
 | [AWS CPU boot and recovery](aws-boot-and-recovery.md) | Headless UEFI inputs, local tests and separately approved native EC2 evidence |
@@ -72,8 +73,8 @@ The [in-kernel benchmark experiment](native-kernel-benchmarks.md) separately
 executes 13 fixed cases and 208 raw TSC samples with retained capture bindings.
 The [shared-budget profile](k03-smp-budget.md) exercises two emulated CPUs, and
 the [scheduled workload](k03-native-arrivals.md) tests cancellation on one
-user-mode worker. The kernel can also [identify an emulated NVMe controller
-through VT-d](io02-nvme-dma-test.md). The [roadmap](roadmap.md#current-progress)
-tracks the six recent landings, namespace discovery, physical storage and platform
-qualification, and the planned single-instance EC2 GPU inference step toward
-distributed inference. None establishes current GPU execution or inference.
+user-mode worker. In QEMU the kernel can [read one NVMe block](io02-nvme-block-read.md)
+and [shut down the controller after a checkpoint timeout](io02-nvme-dma-timeout.md).
+The [roadmap](roadmap.md#current-progress) tracks physical qualification and
+the planned single-instance EC2 GPU inference step. GPU execution and inference
+remain unqualified.
