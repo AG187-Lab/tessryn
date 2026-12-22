@@ -5,6 +5,8 @@ Status: the original `preempt` and `late` cases have accepted clean emulator
 profile joins the [protected two-CPU contexts](k03-smp-user.md) to the unchanged
 [scheduler policy](k03-preparation.md). The [single-CPU HPET timer](k03-timer-preemption.md)
 and [two-CPU peer stops](k03-smp-user.md) remain separate correctness references.
+The `block_wake` successor described here is local implementation preparation;
+it has not been published or accepted as execution evidence.
 
 ## Ownership and time
 
@@ -53,6 +55,7 @@ pure CPL3 cycles or physical timing precision.
 | `preempt` | Both CPUs start with live reservations under one cap. The second grant is clipped by the first. Both unbounded user loops are stopped by their local hardware timers; the BSP trap precedes the AP's earliest possible timer expiry after fresh AP user progress. In a second batch both saved contexts resume, advance their private heartbeats, and stop through fresh generations. Timely stops charge full observed intervals and release only their own reservations. The fixture completes after the second batch. |
 | `late` | A test-only timer setup deliberately schedules both authentic stops beyond the grants. The first reconciliation charges all elapsed time, halts the domain, and leaves the peer lease and reservation owned until its separate receipt is reconciled. The BSP observes rejected further admission, charges the peer without clamping, and ends with no outstanding leases or reservations. |
 | `fault` | With both grants live, the BSP's CPL3 fixture increments its private heartbeat and takes a bound non-present read fault. The kernel masks and stops its still-running timer, verifies the local interrupt request and in-service registers are clear, and records the fault without acknowledging a timer interrupt. The AP advances again after the faulting CPU has retired and then stops through its own timer IRQ. The BSP charges the failed task's full interval, retires only its lease, and leaves the peer's original grant and domain admission intact until the peer's own receipt. |
+| `block_wake` | Both grants use the normal case's lifetime cap, quantum and local timer targets. In round one, a bound BSP CPL3 entry checks its marker, increments its heartbeat once and executes `INT128`. Its live timer is masked and stopped without an EOI, while the AP continues and stops through its own timer. Ordered reconciliation marks BSP `Blocked`, denies its redispatch without changing the AP lease, and leaves AP `Runnable`. After both receipts are applied, an observation interval of at least 20 ms keeps the blocked heartbeat, saved context and consumed budget unchanged, with no reservations outstanding. A trusted BSP wake makes the task runnable without refill. Both same-CPU contexts then resume under generation two and complete through their own timer interrupts. The complete case has three timer IRQs and retains all memory. |
 
 In the late case the peer may already be stopped in hardware while its receipt
 awaits reconciliation. Retaining the peer lease is a policy ownership proof,
@@ -72,10 +75,24 @@ variable loop-position flags. The historical packet covers the original
 two cases. The separate [fault extension and reviewed captures](https://github.com/AG187-Lab/tessryn/pull/75) landed in `bf0c53d`. Broader
 application recovery and arbitrary-program admission remain open.
 
+The block gate has the same live-countdown and post-retirement peer-progress
+requirements as the fault case. Its exact saved continuation follows `INT128`
+and jumps to the existing user loop. The saved flags are `0x202`: the successful
+marker comparison and single heartbeat increment determine the arithmetic
+flags, and this software interrupt does not save the fault resume flag. Replay
+binds the gate, continuation and full GPR/legacy FP image to the compiled entry.
+The blocked observation occurs after both first-round receipts, so advancing
+the wake timestamp cannot skip an unconsumed retirement. Neither observation
+nor wake consumes a CPU grant or restores lifetime budget; all execution before
+and after the block still receives its full dispatch-to-retirement charge.
+Supervisor observation time remains outside these task execution intervals.
+This fixed coordinator wake establishes a bounded lifecycle check; general
+event-driven wakeup and independent scheduling remain separate work.
+
 ## Validation and limits
 
 Require clean committed source; pinned toolchain and firmware; independently
-matching builds; actual ACPI parser checks; fresh runs of all three cases; and a
+matching builds; actual ACPI parser checks; fresh runs of all four cases; and a
 separate replay of the binary-bound CPL3 state, timer receipts, shared budget
 transitions and terminal state. Retain artifacts with exact source and inventory
 bindings. Earlier profiles keep their original evidence formats and gates.
@@ -95,14 +112,14 @@ python3 tools/check_k03_smp_user_host.py --out build/k03-smp-budget/host
 for twin in a b; do
   python3 tools/k03_smp_budget.py build --out "build/k03-smp-budget/$twin"
 done
-for case in preempt late fault; do
+for case in preempt late fault block_wake; do
   python3 tools/k03_smp_budget.py run --manifest build/k03-smp-budget/a/manifest.json --case "$case" --out "build/k03-smp-budget/$case" --allow-qemu
 done
-python3 tools/k03_smp_budget.py verify --first build/k03-smp-budget/a/manifest.json --second build/k03-smp-budget/b/manifest.json --host-result build/k03-smp-budget/host/result.json --result build/k03-smp-budget/preempt/result.json --result build/k03-smp-budget/late/result.json --result build/k03-smp-budget/fault/result.json --out build/k03-smp-budget/verification.json
+python3 tools/k03_smp_budget.py verify --first build/k03-smp-budget/a/manifest.json --second build/k03-smp-budget/b/manifest.json --host-result build/k03-smp-budget/host/result.json --result build/k03-smp-budget/preempt/result.json --result build/k03-smp-budget/late/result.json --result build/k03-smp-budget/fault/result.json --result build/k03-smp-budget/block_wake/result.json --out build/k03-smp-budget/verification.json
 ```
 
-This experiment has no general runnable queues, blocking or wakeup across
-cores, deadline admission, arbitrary program loading, migration, memory reuse,
+This experiment has no general runnable queues, event-driven blocking or wakeup,
+independent scheduling, deadline admission, arbitrary program loading, migration, memory reuse,
 device/DMA quiescence or physical clock qualification. Both broad K03
 acceptance items remain open. The [inference performance contract](inference-performance.md)
 still requires a preregistered native complete-path comparison, including

@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import test_io02_nvme_dma_timeout_trace as timeout
 from test_io02_nvme_namespace_trace import serial as namespace_serial, snapshots as namespace_snapshots
 from test_io02_nvme_trace import exchange, wire
 from tools import build_io01_pci as builder
@@ -95,10 +96,10 @@ class BlockReadTests(unittest.TestCase):
         for name in ("io02_nvme_registers", "io02_nvme_admin_queues", "io02_nvme_dma_isolation",
                      "io02_nvme_dma_test", "io02_nvme_namespace", "io02_nvme_block_read"):
             self.assertIn(name, flags)
-        for case in (None, "present", "absent", "allowed", "denied", "retained", "revoked"):
+        for case in (None, "present", "absent", "allowed", "denied", "retained", "revoked", "checkpoint-timeout"):
             with self.subTest(case=case), self.assertRaises(ValueError):
                 builder.case_flags(False, nvme_block_read=True, case=case)
-        for other in ("nvme_dma_test", "nvme_dma_revoke", "nvme_namespace"):
+        for other in ("nvme_dma_test", "nvme_dma_revoke", "nvme_namespace", "nvme_dma_timeout"):
             with self.subTest(other=other), self.assertRaises(ValueError):
                 builder.case_flags(False, nvme_block_read=True, case="read", **{other: True})
         self.assertEqual(runner.qemu_command("read", nvme_block_read=True),
@@ -107,6 +108,25 @@ class BlockReadTests(unittest.TestCase):
         self.assertEqual(sum("nvme-ns," in item for item in command), 1)
         self.assertEqual(sum("read-only=on" in item for item in command), 2)
         self.assertTrue(any("dma-translation=on" in item for item in command))
+
+    def test_read_and_timeout_cannot_share_a_build_or_evidence_dispatch(self):
+        mixed = {"nvme_dma_timeout": True, "nvme_block_read": True}
+        for case in (*builder.BLOCK_READ_CASES, *builder.DMA_TIMEOUT_CASES):
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                builder.case_flags(False, case=case, **mixed)
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                runner.qemu_command(case, **mixed)
+        # Dispatch must reject the combination before a valid timeout can
+        # mask the absence of the separate I/O queues and read response.
+        data = timeout.serial()
+        received, sent = timeout.transcript(data)
+        with self.assertRaises(ValueError):
+            runner.observations("checkpoint-timeout", data, b"", wire(received), wire(sent),
+                                revoke_snapshots=timeout.snapshots(), **mixed)
+        with self.assertRaises(ValueError):
+            runner.snapshot_requests("checkpoint-timeout", serial=data, **mixed)
+        self.assertNotIn("io02_nvme_dma_timeout",
+                         builder.case_flags(False, nvme_block_read=True, case="read"))
 
     def test_backing_policy_is_exactly_one_seeded_sector_and_hash_bound(self):
         backing = builder.block_read_backing()

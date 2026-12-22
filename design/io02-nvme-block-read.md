@@ -63,6 +63,12 @@ rejected operation with verified cleanup. Ordinary unexpected guest failures
 continue to reject a capture. In-flight cancellation, page retirement/reuse and
 a general block service remain separate work.
 
+The [checkpoint timeout](io02-nvme-dma-timeout.md) uses a separate image
+without an attached namespace. It pauses after Identify Controller and
+withholds the UART release. The block read profile instead runs to its
+terminal record before the monitor captures the I/O queues and data.
+The builder and runner reject mixed selections, including during replay.
+
 ## Evidence and reproduction
 
 The runner pauses the same original guest after its terminal record. It retains

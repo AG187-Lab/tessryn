@@ -33,6 +33,9 @@ compile_error!("the absent namespace arm requires the separate namespace discove
 compile_error!("DMA mapping revocation requires its separate initially allowed transfer image");
 #[cfg(all(io02_dma_revoked, not(io02_nvme_dma_revoke)))]
 compile_error!("the revoked DMA arm requires the separate mapping revocation image");
+#[cfg(all(io02_nvme_dma_timeout, any(not(io02_nvme_dma_revoke),
+    not(io02_nvme_dma_test), io02_dma_revoked, io02_dma_denied)))]
+compile_error!("the UART timeout control requires its separate initially allowed revocation image");
 #[cfg(all(io02_nvme_block_read, any(not(io02_nvme_namespace), io02_namespace_absent,
     io02_nvme_dma_revoke, io02_dma_denied)))]
 compile_error!("block Read requires its separate present namespace image with writable DMA responses");
