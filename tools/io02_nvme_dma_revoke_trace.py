@@ -125,9 +125,9 @@ def _records(raw: bytes) -> list[dict]:
     return rows
 
 
-def monitor_inventories(serial: bytes, case: str, received: bytes, sent: bytes):
+def monitor_inventories(serial: bytes, case: str, received: bytes, sent: bytes, *, requests=None):
     require_evidence(len(received) + len(sent) <= 1 << 20, "QMP log budget exceeded")
-    requests = expected_requests(serial, case)
+    requests = expected_requests(serial, case) if requests is None else requests
     require_evidence(canonical(_records(sent)) == canonical(requests), "unexpected staged QMP commands")
     rows = _records(received)
     require_evidence(set(rows[0]) == {"QMP"} and type(rows[0]["QMP"]) is dict, "missing QMP greeting")
