@@ -144,28 +144,30 @@ def _execute(out, setup, disk):
 
 
 def _channel_reservations(trace, live, reserved):
-    # The low UEFI loader reserves these pages before enumerating conventional
-    # RAM. Its scratch page still counts as free at the time of the handoff.
+    """Apply the fixed Q35 RAM layout and the loader's K04 handoff bounds."""
+    page = PROFILE["page_size"]
     ram_end = PROFILE["memory_bytes"]
+    legacy = (0xa0000, 0x100000)  # VGA and legacy ROM window
     map_bytes = live["map_end"] - live["map_start"]
-    loader = [(live[name + "_start"], live[name + "_end"]) for name in ("image", "stack", "map")]
-    require(map_bytes == 16 * 4096 and live["stack_end"] - live["stack_start"] == 32 * 4096
-            and all(end <= ram_end for _, end in loader)
-            and 1 << 20 <= live["scratch"] <= ram_end - 4096, "unexpected channel handoff geometry")
-    max_free = (ram_end - sum(end - start for start, end in loader)) // 4096
-    # This profile has a PC VGA/ROM aperture. UEFI runtime code cannot be
-    # handed out as conventional memory either. _startup checks retry stability.
-    aperture = (0xa0000, 0x100000)
-    require(all(_disjoint(aperture, interval) for interval in loader), "loader in reserved aperture")
-    for kind, row in trace.rows[:trace.index]:
-        if kind == "TESSRYN_K01_RESET_POINTER":
-            reset = row["address"] & ~4095
-            runtime = (reset, reset + 4096)
-            require(all(_disjoint(runtime, r) for r in [*reserved, aperture]), "reset page overlaps boot data")
-        elif kind == "TESSRYN_K01_MEMORY_MAP_VALID":
-            require(row["descriptors"] * row["stride"] <= map_bytes and 8 <= row["free_pages"] <= max_free,
-                    "invalid channel firmware memory inventory")
-    return [*reserved, aperture, runtime]
+    require(map_bytes == 16 * page and live["stack_end"] - live["stack_start"] == 32 * page
+            and live["image_end"] <= ram_end and live["stack_end"] <= ram_end
+            and live["map_end"] <= ram_end and legacy[1] <= live["scratch"] <= ram_end - page
+            and live["gop_start"] >= ram_end and all(_disjoint(legacy, span) for span in reserved),
+            "channel handoff differs from the fixed RAM layout")
+    # _startup checked that all retries report the same reservations and reset pointer.
+    prefix = trace.rows[:trace.index]
+    reset = next(row["address"] for kind, row in prefix if kind == "TESSRYN_K01_RESET_POINTER")
+    reset_page = (reset // page * page, (reset // page + 1) * page)
+    require(all(_disjoint(reset_page, span) for span in [*reserved, legacy]),
+            "channel runtime reset page overlaps live memory")
+    # Loader allocations and runtime firmware cannot count as conventional
+    # memory. Scratch still counts, alongside six private pages and the region.
+    loader_bytes = sum(live[k + "_end"] - live[k + "_start"] for k in ("image", "stack", "map"))
+    maximum = (ram_end - loader_bytes - (legacy[1] - legacy[0])) // page - int(reset < ram_end)
+    maps = [row for kind, row in prefix if kind == "TESSRYN_K01_MEMORY_MAP_VALID"]
+    require(all(row["descriptors"] * row["stride"] <= map_bytes and row["free_pages"] <= maximum
+                for row in maps) and maps[-1]["free_pages"] >= 8, "invalid channel firmware memory map")
+    return [*reserved, legacy, reset_page]
 
 
 def parse_transcript(stdout, returncode, stderr, binding):
@@ -192,28 +194,31 @@ def parse_transcript(stdout, returncode, stderr, binding):
         address = live["image_start"] + binding[name]["efi_rva"]
         regions.append((address, address + 4096))
     physical = set()
+
+    def claim_page(frame):
+        size = PROFILE["page_size"]
+        require(type(frame) is int and 0 < frame <= ram_end - size and frame % size == 0
+                and frame not in physical and all(_disjoint((frame, frame + size), r) for r in reserved),
+                "channel page aliases another allocation or leaves guest RAM")
+        physical.add(frame)
+
+    # ROOTS is an array of Tables<16> with one bookkeeping page per root.
+    stride = 17 * PROFILE["page_size"]
     for domain in (1, 2, 3):
         row = event("ENDPOINT", domain=domain, root=ANY, code=regions[1 if domain == 1 else 2][0],
                     stack=ANY, mailbox=ANY)
-        require(type(row["root"]) is int and (domain == 1 or row["root"] == endpoints[domain - 1]["root"] + 17 * 4096),
+        require(type(row["root"]) is int and (domain == 1 or row["root"] == endpoints[domain - 1]["root"] + stride),
                 "endpoint roots differ from the kernel page-table array")
-        regions.append((row["root"], row["root"] + 17 * 4096))
-        for page in (row["stack"], row["mailbox"]):
-            require(type(page) is int and 0 < page <= PROFILE["memory_bytes"] - 4096
-                    and page % 4096 == 0 and page not in physical
-                    and all(_disjoint((page, page + 4096), interval) for interval in reserved),
-                    "channel endpoint pages alias or leave RAM")
-            physical.add(page)
+        regions.append((row["root"], row["root"] + stride))
+        claim_page(row["stack"])
+        claim_page(row["mailbox"])
         endpoints[domain] = row
     require(all(start % 4096 == 0 and live["image_start"] <= start < end <= live["image_end"]
                 and all(_disjoint((start, end), prior) for prior in regions[:i])
                 for i, (start, end) in enumerate(regions)), "channel roots or code overlap")
 
     registered = event("REGISTER", owner=1, frame=ANY, length=8, charged=3)
-    backing = registered["frame"]
-    require(type(backing) is int and 0 < backing <= ram_end - 4096 and backing % 4096 == 0
-            and backing not in physical and all(_disjoint((backing, backing + 4096), r) for r in reserved),
-            "invalid registered backing")
+    claim_page(registered["frame"])
     traps = {domain: 0 for domain in endpoints}
     trap_stack = None
     # These programs never touch the legacy FP state. The pinned QEMU CPU

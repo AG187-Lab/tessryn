@@ -110,6 +110,8 @@ class ChannelSmokeTests(unittest.TestCase):
         raw, binding = fixture()
         for before, after in (
             (b"frame=28672 length=8", b"frame=8192 length=8"),
+            (b"frame=28672 length=8", b"frame=655360 length=8"),
+            (b"address=0xfad3522", b"address=0x70ff"),
             (b"owner=1 frame=28672", b"owner=2 frame=28672"),
             (b"held=2 rejected=3 status=14", b"held=2 rejected=3 status=0"),
             (b"output=0 generation=0", b"output=0 generation=2"),
