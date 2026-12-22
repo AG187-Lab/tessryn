@@ -98,9 +98,14 @@ mod k02_sha256;
 compile_error!("region service and fixed matrix are separate profiles");
 #[cfg(all(k02_region_service, any(k01_aws, not(k01_emulator), not(k02_native))))]
 compile_error!("the first region service profile requires K02 native emulator only");
+#[cfg(all(k04_channel, any(not(k02_region_service), k03_timer, k02_service_case = "sharing",
+    k02_service_case = "authority", k02_service_case = "revocation")))]
+compile_error!("the channel exercise requires a separate region runtime image");
 #[cfg(k02_region_service)]
+#[cfg_attr(k04_channel, allow(dead_code))]
 mod region_service;
 #[cfg(k02_region_service)]
+#[cfg_attr(k04_channel, allow(dead_code))]
 mod region_runtime;
 #[cfg(any(all(k02_region_service, not(k02_matrix)), k03_smp_user))]
 mod k02_sha256;
