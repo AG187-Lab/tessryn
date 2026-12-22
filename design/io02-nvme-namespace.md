@@ -16,9 +16,10 @@ case retains the controller and VT-d topology but attaches no namespace;
 Identify Namespace must complete successfully with a fully zero response.
 Each case is bound to a separate build manifest and image.
 
-Only the selected namespace geometry is admitted. Namespace enumeration,
-namespace data I/O, persistent state, journal replay and installation remain
-future work. Capability-scoped experiment authority does not grant production
+This profile admits only the selected namespace geometry. A separate
+[block read](io02-nvme-block-read.md) exercises one 512-byte read and an
+out-of-range rejection. Namespace enumeration, writes, persistent state,
+journal replay and installation remain open. Capability-scoped experiment authority does not grant production
 installation authority. All queue, response and translation pages stay reserved
 through VM exit. Bus mastering is cleared before controller disablement, final
 queue registers are checked, and interrupts remain masked. This slice does not

@@ -5,8 +5,10 @@ Status: the original `preempt` and `late` cases have accepted clean emulator
 profile joins the [protected two-CPU contexts](k03-smp-user.md) to the unchanged
 [scheduler policy](k03-preparation.md). The [single-CPU HPET timer](k03-timer-preemption.md)
 and [two-CPU peer stops](k03-smp-user.md) remain separate correctness references.
-The `block_wake` successor described here is local implementation preparation;
-it has not been published or accepted as execution evidence.
+[PR #88](https://github.com/AG187-Lab/tessryn/pull/88) added the `block_wake` case.
+The [QEMU workflow](https://github.com/AG187-Lab/tessryn/actions/runs/48221768579)
+captured and replayed all four cases at `7902427`. The coordinator wakes a
+blocked task without restoring consumed budget.
 
 ## Ownership and time
 
