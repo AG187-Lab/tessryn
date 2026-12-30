@@ -1,5 +1,6 @@
 use super::*;
 use tessryn_channel::ChannelError::*;
+use tessryn_channel::encode_submission;
 use tessryn_owned_memory::{Access, Error};
 
 const REPLACEMENT: u64 = 3;
@@ -506,4 +507,178 @@ fn repeated_non_power_of_two_wrap_and_request_exhaustion_never_replay() {
     queue.quiesce(u64::MAX).unwrap();
     assert_eq!(queue.submit(CLIENT, &last), Err(Replay));
     assert_eq!(queue.submit(CLIENT, &request(1, region, 0)), Err(Replay));
+}
+
+#[test]
+fn paired_replies_keep_their_own_offsets_and_request_ids() {
+    let [(first, a), (second, b)] = paired_round_trip().unwrap();
+    assert_eq!((&first, &second), (b"PING", b"PONG"));
+    assert_eq!(
+        (a.request_id, a.sequence, b.request_id, b.sequence),
+        (1, 1, 2, 2)
+    );
+    assert_eq!(a.region, b.region);
+    // Two distinct lease slots can have the same generation. It alone
+    // cannot tell the client which request or slice an answer belongs to.
+    assert_eq!((a.ownership_generation, b.ownership_generation), (1, 1));
+}
+
+#[test]
+fn client_retries_without_skipping_ids_or_claiming_early_reuse() {
+    let (mut memory, region) = fixture();
+    let mut queue = Queue::<2>::new(&mut memory, CONFIG).unwrap();
+    let mut client = Client::new(CONFIG, region);
+    for (offset, length) in [(0, 0), (u64::MAX - 1, 2)] {
+        assert_eq!(
+            client.submit(offset, length, |_| panic!()),
+            Err(InvalidDescriptor)
+        );
+    }
+    for (id, offset) in [(1, 100), (2, 108)] {
+        assert_eq!(
+            client.submit(offset, 8, |frame| queue.submit(CLIENT, frame)),
+            Ok(id)
+        );
+        queue.dispatch(SERVICE).unwrap();
+    }
+    assert_eq!(client.submit(116, 8, |_| panic!()), Err(Backpressure));
+    queue.reply(SERVICE, 2, 5).unwrap();
+    assert_eq!(queue.poll(CLIENT), Err(Empty));
+    queue.reply(SERVICE, 1, 7).unwrap();
+    let a = queue.poll(CLIENT).unwrap();
+    let b = queue.poll(CLIENT).unwrap();
+    assert_eq!(client.observe(b), Err(InvalidDescriptor));
+    assert_eq!(client.observe(a), Ok(Some(100..107)));
+    assert_eq!(client.observe(a), Err(InvalidDescriptor));
+    // Local capacity exists now, but both backend slots are still occupied.
+    assert_eq!(
+        client.submit(116, 8, |frame| queue.submit(CLIENT, frame)),
+        Err(Backpressure)
+    );
+    queue.quiesce(1).unwrap();
+    assert_eq!(
+        client.submit(108, 8, |frame| queue.submit(CLIENT, frame)),
+        Err(Memory(Error::Busy))
+    );
+    assert_eq!(
+        client.submit(100, 8, |frame| queue.submit(CLIENT, frame)),
+        Ok(3)
+    );
+    assert_eq!(client.observe(b), Ok(Some(108..113)));
+    queue.quiesce(2).unwrap();
+    queue.dispatch(SERVICE).unwrap();
+    queue.reply(SERVICE, 3, 8).unwrap();
+    let c = queue.poll(CLIENT).unwrap();
+    assert_eq!(client.observe(c), Ok(Some(100..108)));
+    assert_eq!(client.observe(c), Err(Empty));
+    queue.quiesce(3).unwrap();
+    memory.release_capability(CLIENT, region).unwrap();
+    assert_eq!(memory.accounting(CLIENT).unwrap().charged_pages, 0);
+}
+
+#[test]
+fn client_rejects_mismatched_completions_without_advancing() {
+    let (mut memory, region) = fixture();
+    let mut queue = Queue::<2>::new(&mut memory, CONFIG).unwrap();
+    let mut client = Client::new(CONFIG, region);
+    client
+        .submit(5, 6, |frame| queue.submit(CLIENT, frame))
+        .unwrap();
+    queue.dispatch(SERVICE).unwrap();
+    queue.reply(SERVICE, 1, 6).unwrap();
+    let good = queue.poll(CLIENT).unwrap();
+    for bad in [
+        abi::Completion {
+            header: abi::Header {
+                size: 79,
+                ..good.header
+            },
+            ..good
+        },
+        abi::Completion {
+            request_id: 2,
+            ..good
+        },
+        abi::Completion {
+            sequence: 0,
+            ..good
+        },
+        abi::Completion {
+            placement_epoch: 1,
+            ..good
+        },
+        abi::Completion {
+            status: abi::STATUS_PEER_FAULT,
+            ..good
+        },
+        abi::Completion {
+            milestone: abi::MILESTONE_MEMORY_RECLAIMED,
+            ..good
+        },
+        abi::Completion {
+            region: CapabilityRef {
+                generation: 2,
+                ..region
+            },
+            ..good
+        },
+        abi::Completion {
+            ownership_generation: 0,
+            ..good
+        },
+        abi::Completion {
+            produced_length: u64::MAX,
+            ..good
+        },
+        abi::Completion {
+            reserved: 1,
+            ..good
+        },
+    ] {
+        assert_eq!(client.observe(bad), Err(InvalidDescriptor));
+    }
+    assert_eq!(client.observe(good), Ok(Some(5..11)));
+    queue.quiesce(1).unwrap();
+}
+
+#[test]
+fn client_matches_terminal_failures_without_output() {
+    let (mut memory, region) = fixture();
+    let mut queue = Queue::<2>::new(&mut memory, CONFIG).unwrap();
+    let mut client = Client::new(CONFIG, region);
+    for id in 1..=3 {
+        assert_eq!(
+            client.submit(0, 8, |frame| queue.submit(CLIENT, frame)),
+            Ok(id)
+        );
+        match id {
+            1 => queue.cancel(CLIENT, id).unwrap(),
+            2 => queue.fault(SERVICE).unwrap(),
+            _ => queue.revoke(CLIENT, region).unwrap(),
+        }
+        let failure = queue.poll(CLIENT).unwrap();
+        for bad in [
+            abi::Completion { region, ..failure },
+            abi::Completion {
+                produced_length: 1,
+                ..failure
+            },
+            abi::Completion {
+                ownership_generation: 1,
+                ..failure
+            },
+            abi::Completion {
+                milestone: abi::MILESTONE_CANCELLATION_RECEIVED,
+                ..failure
+            },
+        ] {
+            assert_eq!(client.observe(bad), Err(InvalidDescriptor));
+        }
+        assert_eq!(client.observe(failure), Ok(None));
+        queue.quiesce(id).unwrap();
+        if id == 2 {
+            queue.restart(REPLACEMENT).unwrap();
+        }
+    }
+    memory.release_capability(CLIENT, region).unwrap();
 }

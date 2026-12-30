@@ -37,7 +37,7 @@ def main() -> int:
             work = Path(directory)
             host = build(work, None)
             print(host)
-            if test_count(host) != 13:
+            if test_count(host) != 17:
                 raise ValueError("unexpected number of registered-channel tests")
             target = "x86_64-unknown-none"
             example_hash = build(work, target)
