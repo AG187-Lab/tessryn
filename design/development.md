@@ -67,9 +67,10 @@ timer handling and exact retirement charges in QEMU virtual time. UEFI media can
 Storage work has progressed from [PCI discovery](io01-pci-discovery.md) through [allowed and denied DMA](io02-nvme-dma-test.md) to [mapping revocation after a completed NVMe transfer](io02-nvme-dma-revocation.md). The separate [namespace discovery profile](io02-nvme-namespace.md), merged in [PR #84](https://github.com/AG187-Lab/tessryn/pull/84), verifies one read-only 8 MiB namespace with 512-byte blocks and a zero-filled absent response. Its Linux twin-build/capture/replay evidence has a reviewed 60-file allowlist. The [checkpoint timeout](io02-nvme-dma-timeout.md) exercises controller cleanup after a completed Identify. The [block read](io02-nvme-block-read.md) checks one valid and one out-of-range address in separate QEMU boots. Writes, persistence, recovery and installation remain open. The [current roadmap](roadmap.md#current-progress) retains the distinct failed runtime/setup/overload attempts and the physical boot count. Successful retries do not establish their causes.
 
 The [RAM-backed service exercise](k04-registered-channel.md#single-cpu-service-exercise)
-recorded 11 traps on one emulated CPU. The kernel refused to reuse a cancelled
+recorded 23 traps on one emulated CPU. The kernel refused to reuse a cancelled
 request’s buffer until the operation drained. After a service fault, a fresh
-domain answered the final request. Teardown left all three domains with zero
+domain answered two queued requests in reverse order. The client observed
+them in order. Teardown left all three domains with zero
 user mappings and zero page charges.
 
 [Physical hardware requirements](hardware-intake.md) are ready through

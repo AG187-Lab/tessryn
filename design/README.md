@@ -22,7 +22,7 @@ These documents record research, architectural decisions, implementation gates a
 | [Native memory isolation slice](k02-native-slice.md) | Four single-CPU CPL3 memory probes, artifact-bound traps and remaining K02 gates |
 | [Native memory isolation matrix](k02-native-matrix.md) | Ten fresh single-CPU CPL3 cases, protected request dispatch and ordered revocation/reuse |
 | [Resumable region service](k02-region-service.md) | Reusable bounded request dispatch, two CPL3 programs, context preservation and trusted teardown |
-| [Local registered channel](k04-registered-channel.md) | Bounded request and reply, cancellation and a single-CPU service restart exercise |
+| [Local registered channel](k04-registered-channel.md) | Two outstanding requests, ordered completion, cancellation and a single-CPU service restart |
 | [Scheduler policy preparation](k03-preparation.md) | Shared lifetime CPU caps, protected reservations, deadlines and retained stop ownership |
 | [Single-CPU timer preemption](k03-timer-preemption.md) | HPET/PIC interrupts, resumable CPL3 contexts, strict actual-time budgets and evidence requirements |
 | [Two-CPU kernel bootstrap](k03-smp-bootstrap.md) | ACPI admission, original INIT/SIPI, private AP CPU state, source-bound IPIs and retained-memory stop |

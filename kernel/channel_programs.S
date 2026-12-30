@@ -68,7 +68,77 @@ region_program_a_start:
     jne .Lclient_fail
     cmp rdx, 71
     jne .Lclient_fail
-    mov eax, 3                   // confirmed both replies and both errors
+    // Fill the two slots using disjoint eight-byte slices. Only the
+    // acceptance status returns here. Completions use a separate poll.
+    mov qword ptr [rdi + 16], 5
+    mov edx, 80
+    mov eax, 5
+    int 0x80
+    test rax, rax
+    jne .Lclient_fail
+    test rdx, rdx
+    jne .Lclient_fail
+    mov qword ptr [rdi + 16], 6
+    mov qword ptr [rdi + 64], 8
+    mov edx, 90
+    mov eax, 5
+    int 0x80
+    test rax, rax
+    jne .Lclient_fail
+    test rdx, rdx
+    jne .Lclient_fail
+    mov qword ptr [rdi + 16], 7
+    mov qword ptr [rdi + 64], 16
+    mov edx, 100
+    mov eax, 5
+    int 0x80
+    cmp rax, 14                  // full despite the disjoint third slice
+    jne .Lclient_fail
+    test rdx, rdx
+    jne .Lclient_fail
+
+    mov eax, 6                   // 6 has replied, 5 is still running
+    int 0x80
+    test rax, rax
+    jne .Lclient_fail
+    test rcx, rcx                // no earlier result, no publication
+    jne .Lclient_fail
+    test rdx, rdx
+    jne .Lclient_fail
+    mov eax, 6
+    int 0x80
+    test rax, rax
+    jne .Lclient_fail
+    cmp rcx, 5
+    jne .Lclient_fail
+    cmp rdx, 81
+    jne .Lclient_fail
+    mov eax, 6
+    int 0x80
+    test rax, rax
+    jne .Lclient_fail
+    cmp rcx, 6
+    jne .Lclient_fail
+    cmp rdx, 91
+    jne .Lclient_fail
+
+    mov ecx, 0
+    mov edx, 100
+    mov eax, 5                   // retry the unchanged request 7
+    int 0x80
+    test rax, rax
+    jne .Lclient_fail
+    test rdx, rdx
+    jne .Lclient_fail
+    mov eax, 6
+    int 0x80
+    test rax, rax
+    jne .Lclient_fail
+    cmp rcx, 7
+    jne .Lclient_fail
+    cmp rdx, 101
+    jne .Lclient_fail
+    mov eax, 3
     int 0x80
 .Lclient_fail:
     ud2
@@ -81,8 +151,28 @@ region_program_a_end:
 region_program_b_start:
 .Lservice_entry:
     // Only the request ID and copied input scalar cross the service boundary.
+    cmp rcx, 5
+    je .Lservice_defer
     cmp rcx, 3
     je .Lservice_fault
+    inc rdx
+    mov eax, 4
+    int 0x80
+    jmp .Lservice_entry
+.Lservice_defer:
+    // Keep the first request in the service's own saved context. Fetch the
+    // next pair of scalars, reply to that one first, then resume the first.
+    mov r8, rdx
+    mov r9, rcx
+    mov eax, 5
+    int 0x80
+    inc rdx
+    mov eax, 4
+    int 0x80
+    mov rcx, r9
+    mov rdx, r8
+    mov r8d, 0
+    mov r9d, 0
     inc rdx
     mov eax, 4
     int 0x80

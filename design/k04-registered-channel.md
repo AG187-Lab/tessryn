@@ -37,7 +37,8 @@ must never receive the kernel view, lease ID, or authority to acknowledge drain.
 
 ## Ordering, faults and teardown
 
-Exclusive access serializes all operations. Each accepted request occupies
+The supervisor serializes channel updates. Disjoint slices can have separate
+operations in flight. Each accepted request occupies
 one of N slots through trusted drain, reserving room for its terminal result.
 Only the kernel advances indices. Saturation returns backpressure. Dispatch
 selects the oldest queued request and skips cancelled entries. Services can
@@ -78,8 +79,17 @@ frames, 704 single-bit mutations of the fixed fields, exact capability bounds,
 alias conflicts, out-of-order replies, partial drains, stale identities,
 revocation, failure and restart. A three-slot ring exercises 12,288 requests
 with every second request in each group of three cancelled, then tests the final
-representable request ID. The RAM exercise copies four bytes to a private
-array, uppercases them and commits the reply.
+representable request ID.
+
+The freestanding [two-slot client](../kernel-core/channel_client.rs) builds a
+descriptor and advances its local IDs only when the dispatcher accepts it.
+It checks each typed completion against the oldest outstanding request,
+including the returned region and output length. An authenticated local
+dispatcher supplies these records. The helper neither authenticates a
+transport nor grants permission to reuse a slice. In the RAM example,
+`paired_round_trip` sends `ping` and `pong` from disjoint four-byte slices
+of one page. The service replies in reverse and the client receives `PING`
+then `PONG` in order.
 
 This reference leaves authenticated native dispatch, isolated service
 execution, cross-core ordering, physical drain and DMA, timing enforcement
@@ -112,14 +122,26 @@ copy of the input in RDX. It increments the input and traps to reply.
 | 2 | The client cancels before dispatch and receives no output. Its first attempt to submit request 3 on the same bytes gets backpressure even though the ring has room. |
 | 3 | After drain the identical submission succeeds. Domain 2 executes the declared invalid instruction. Restart is refused until the peer fault is reported and the request drains. |
 | 4 | Domain 3 returns 71 for input 70. The old service identity cannot dispatch. |
+| 5 and 6 | Two submissions fill the ring. The service retains 5 in its private registers and replies to 6 first. The client polls and sees no result. After the reply to 5, it receives 81 then 91 with matching IDs. |
+| 7 | A third disjoint slice gets backpressure while both slots are occupied. Retrying the identical request after drain returns 101. |
+
+The asynchronous exercise uses byte offsets 0, 8 and 16 of one page. In the
+image-local trap protocol the client uses command 5 to submit and 6 to poll.
+A successful submission returns no payload. A poll returns the ID in RCX
+and the value in RDX. Both registers are zero for an empty poll. The service
+uses command 5 to request its second input while saving the first in R9 and
+R8, then command 4 for each reply. A matching request ID and result length
+are required before publication. These conventions are private to the test.
+They leave the provisional descriptor ABI unchanged.
 
 The supervisor records the registered page separately from both private
 pages per domain. The client keeps all three page charges through each
 drain. Releasing the registered page leaves its stack and mailbox charged.
-After the client confirms the second reply and teardown finishes, all three domains must have zero
-user mappings and zero page charges. The runner checks five matching build
-artifacts, the original trap frames against the linked programs, all four
-outcomes and ordered teardown. Keep the output directory private. Each run
+After the final confirmation and teardown, all three domains must have
+zero user mappings and zero page charges. The v2 runner checks five matching
+artifact pairs, 23 trap frames against the linked programs, seven outcomes
+and ordered teardown. It reports the service reply IDs separately from the
+client results. Replay an older v1 packet with its original checkout. Keep the output directory private. Each run
 requires a fresh directory.
 
 ```sh
@@ -137,7 +159,8 @@ and recomputes the observations from the original logs. It never executes
 commands or media supplied by the packet. Consistency checks cannot
 authenticate the machine or operator that recorded the capture.
 
-The smoke test checks one serialized sequence with one request outstanding
-at a time. Ring saturation and running cancellation are covered by host tests.
+This cooperative single-CPU test covers two outstanding requests and a
+full ring. Running cancellation is covered by host tests. Cross-core
+ordering, preemptive scheduling and general service loading remain open.
 The guest does not expose a general SDK or qualify physical hardware,
 durable services, remote clients or inference performance.

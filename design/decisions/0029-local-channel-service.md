@@ -33,6 +33,13 @@ old context and all baseline mappings until global teardown. A missing drain
 blocks reuse. Handle page teardown using the existing fence, remove, reload
 and quiesce sequence.
 
+For the two-slot extension on December 30, hold an exclusive lease for
+each disjoint slice through its own ordered completion and drain. The
+service can save a request in private registers and reply to a later
+request first. The kernel leaves that result unpublished until the earlier
+one is ready. A full ring rejects a new ID without consuming it. Polling an
+empty queue transfers neither bytes nor authority.
+
 ## Consequences
 
 The [emulator exercise](../k04-registered-channel.md#single-cpu-service-exercise)

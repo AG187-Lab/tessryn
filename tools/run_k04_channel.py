@@ -44,7 +44,7 @@ def program_binding(obj, efi):
     require(0 < size <= min(4096, len(efi)), "unexpected EFI header extent")
     binding = {"kernel_header_hex": efi[:size].hex(), "kernel_imagebase_offset": pe + 48}
     sections, symbols = coff_regions(obj)
-    for name, calls in (("a", 8), ("b", 1)):
+    for name, calls in (("a", 16), ("b", 4)):
         start = symbols[f"region_program_{name}_start"]
         end = symbols[f"region_program_{name}_end"]
         require(end == (start[0], start[1] + 4096), "channel program is not exactly one page")
@@ -217,7 +217,7 @@ def parse_transcript(stdout, returncode, stderr, binding):
                 and all(_disjoint((start, end), prior) for prior in regions[:i])
                 for i, (start, end) in enumerate(regions)), "channel roots or code overlap")
 
-    registered = event("REGISTER", owner=1, frame=ANY, length=8, charged=3)
+    registered = event("REGISTER", owner=1, frame=ANY, length=24, charged=3)
     claim_page(registered["frame"])
     traps = {domain: 0 for domain in endpoints}
     trap_stack = None
@@ -226,25 +226,37 @@ def parse_transcript(stdout, returncode, stderr, binding):
     fp = bytearray(512)
     struct.pack_into("<H22xII", fp, 0, 0x37f, 0x1f80, 0xffff)
 
+    reply_order = []
+
     def trap(domain, command, value, *, request_id=None, fault=False):
         nonlocal trap_stack
         program = binding["a" if domain == 1 else "b"]
-        offset = program["fault"] if fault else program["returns"][traps[domain]]
+        # Domain 3 reuses the normal continuation after the deferred pair.
+        site = traps[domain] if domain == 1 else {5: 1 if command == 5 else 3, 6: 2}.get(request_id, 0)
+        offset = program["fault"] if fault else program["returns"][site]
         frame = trace.take("TESSRYN_K01_EXCEPTION", {
             "vector": 6 if fault else 128, "error": 0, "rip": CODE + offset, "cs": 0x33,
             "rflags": ANY, "rsp": STACK + 4080, "cr2": 0,
         })
         # The client starts at reset flags and later traps after equal
-        # comparisons. The services increment 40/70 or fault after CMP 3.
+        # comparisons. A service can reply normally, defer after CMP 5,
+        # return the two saved increments or fault after CMP 3.
         if domain == 1:
             flags = 0x46 if traps[domain] else 2
+        elif fault:
+            flags = 0x10046
+        elif command == 5:
+            flags = 0x46
         else:
-            flags = 0x10046 if fault else (3 if domain == 2 else 6)
+            flags = {1: 3, 4: 6, 5: 2, 6: 2, 7: 6}[request_id]
         require(frame["rflags"] == flags, "channel saved flags differ")
         registers = [0] * 15
         if domain == 1:
             registers[2:4] = [0x100000009, 0x100000002]  # completion and region handles
             registers[8:10] = [REQUEST, 128]
+        elif command == 5 or request_id == 6:
+            # R9 and R8 retain the deferred service request across user entry.
+            registers[6:8] = [5, 80]
         registers[12:] = [value, request_id or 0, command]
         expected = {**dict.fromkeys(TRAP_FIELDS, ANY), **frame, "task": domain - 1, "domain": domain,
                     "ss": 0x2b, "root": endpoints[domain]["root"], "fp_sha256": digest(fp),
@@ -259,6 +271,8 @@ def parse_transcript(stdout, returncode, stderr, binding):
                 and all(_disjoint(stack, region) for region in regions)
                 and (trap_stack is None or stack == trap_stack), "invalid channel trap stack")
         trap_stack = stack
+        if domain != 1 and not fault and command == 4:
+            reply_order.append(row["r13"])
         traps[domain] += 1
 
     trap(1, 1, 40)
@@ -282,18 +296,41 @@ def parse_transcript(stdout, returncode, stderr, binding):
         event("DRAIN", id=request_id, charged=3, committed=3)
         if request_id == 3:
             event("RESTART", old=2, new=3)
-    trap(1, 3, 71)
+
+    trap(1, 5, 80)
+    event("ACCEPT", id=5, input=80, offset=0)
+    trap(1, 5, 90)
+    event("ACCEPT", id=6, input=90, offset=8)
+    trap(1, 5, 100)
+    event("FULL", id=7, offset=16, status=14)
+    trap(3, 5, 80, request_id=5)
+    trap(3, 4, 91, request_id=6)
+    trap(1, 6, 0)
+    event("EMPTY", waiting=5, replied=6)
+    trap(3, 4, 81, request_id=5)
+    for request_id, output, generation in ((5, 81, 5), (6, 91, 1), (7, 101, 6)):
+        if request_id == 7:
+            trap(1, 5, 100)
+            event("ACCEPT", id=7, input=100, offset=16)
+            trap(3, 4, 101, request_id=7)
+        # Request 6's poll still carries the preceding completion in RCX:RDX.
+        trap(1, 6, 81 if request_id == 6 else 0, request_id=5 if request_id == 6 else 0)
+        results.append(event("RESULT", id=request_id, service=3, status=0,
+                             milestone=2, output=output, generation=generation))
+        event("DRAIN", id=request_id, charged=3, committed=3)
+    trap(1, 3, 101, request_id=7)
     event("RELEASE", owner=1, charged=2, committed=2)
-    for domain, count in ((1, 8), (2, 2), (3, 1)):
+    for domain, count in ((1, 16), (2, 2), (3, 5)):
         require(traps[domain] == count, "channel trap count differs")
         for index, (va, field) in enumerate(((STACK, "stack"), (REQUEST, "mailbox"))):
             for phase in ("fence", "clear", "invalidate", "quiesce"):
                 event("MAP_EVENT", domain=domain, phase=phase, va=va, frame=endpoints[domain][field],
                       lease_slot=2 * (domain - 1) + index, lease_generation=1, charged=2 - index)
         event("FINAL", domain=domain, charged=0, leaves=0, traps=count)
-    event("PASS", requests=4, allocated=0)
+    event("PASS", requests=7, allocated=0)
     require(trace.index == len(trace.rows), "trailing channel records")
-    return {"results": results, "traps": sum(traps.values()), "records": sequence, "allocated": 0}
+    return {"results": results, "reply_order": reply_order, "traps": sum(traps.values()),
+            "records": sequence, "allocated": 0}
 
 
 def retained_streams(out, result, execution):
@@ -320,7 +357,7 @@ def replay(out, expected):
     result = strict_json(raw)
     require(type(result) is dict and set(result) == {"format", "status", "scope", "qualification",
             "capture_authentication", "registration", "execution", "stdout", "stderr", "observations"}
-            and result["format"] == "tessryn-k04-channel-smoke/v1" and result["status"] == "pass"
+            and result["format"] == "tessryn-k04-channel-smoke/v2" and result["status"] == "pass"
             and result["scope"] == SCOPE and result["qualification"] == "not_established"
             and result["capture_authentication"] == "unverified_offline", "invalid channel smoke result")
     execution = result["execution"]
@@ -363,7 +400,7 @@ def verify(out):
 def run(out, *, allow_qemu=False):
     require(allow_qemu is True, "channel execution requires --allow-qemu")
     out = fresh_output(out)
-    result = {"format": "tessryn-k04-channel-smoke/v1", "status": "fail", "scope": SCOPE,
+    result = {"format": "tessryn-k04-channel-smoke/v2", "status": "fail", "scope": SCOPE,
               "qualification": "not_established", "capture_authentication": "unverified_offline"}
     try:
         source = source_identity()

@@ -6,7 +6,7 @@ Tessryn is designed to let servers and qualified laptops form a cluster, execute
 
 **Status as of December 22, 2026.** The original x86-64 UEFI kernel boots in QEMU/OVMF, runs isolated user programs, and enforces a shared CPU budget across two emulated CPUs. A separate AWS CPU trial recorded two kernel boots around an independent Linux recovery, with cleanup verified. [First kernel](design/first-kernel.md) · [AWS CPU evidence](design/aws-boot-and-recovery.md#observed-cpu-qualification)
 
-In a [single-CPU QEMU test](design/k04-registered-channel.md#single-cpu-service-exercise), a fixed client and a RAM-backed service ran in separate domains. After a deliberate fault, the kernel restarted the service in a fresh domain. The client received the expected reply to its next request.
+In a [single-CPU QEMU test](design/k04-registered-channel.md#single-cpu-service-exercise), a fixed client and a RAM-backed service ran in separate domains. After a deliberate fault, the kernel restarted the service in a fresh domain. The replacement service answered two outstanding requests in reverse order. The client received both results in submission order.
 
 Tessryn can revoke a controller's DMA access to a page after a completed NVMe Identify command. In QEMU, a second command writes its response when the kernel retains the mapping. Removing the mapping and invalidating the IOMMU's translation cache leaves the page unchanged and produces the expected write fault. The kernel keeps the pages reserved through shutdown. [DMA revocation experiment](design/io02-nvme-dma-revocation.md)
 
