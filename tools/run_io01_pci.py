@@ -22,8 +22,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from tools.build_io01_pci import (CASES, DMA_CASES, DMA_TEST_CASES, DMA_REVOKE_CASES, DMA_TIMEOUT_CASES,
-                                    BLOCK_READ_CASES, BLOCK_READ_PROFILE, NAMESPACE_PROFILE, PROFILE,
-                                    block_read_backing, canonical, validate_build)
+                                    BLOCK_READ_CASES, NAMESPACE_PROFILE, PROFILE,
+                                    block_read_backing, block_read_profile, canonical, validate_build)
 from tools.check_kernel_display import QMP
 from tools.g03.evidence import parse_json
 from tools.io01_pci_trace import DONE_PREFIX, EvidenceRejected, require_evidence, verify
@@ -558,11 +558,11 @@ def load_inputs(manifest_path: Path, *, nvme_registers=False, nvme_admin_queues=
     return original, disk, qemu_sha, firmware
 
 
-def bindings(inputs, *, nvme_block_read=False):
+def bindings(inputs, *, nvme_block_read=False, case="read"):
     original, disk, qemu_sha, firmware = inputs
     return {"manifest_sha256": digest(original), "boot_image_sha256": digest(disk), "qemu_sha256": qemu_sha,
             "firmware": [reference(name, raw) for name, raw in firmware.items()],
-            **({"namespace_backing": BLOCK_READ_PROFILE} if nvme_block_read else {})}
+            **({"namespace_backing": block_read_profile(case)} if nvme_block_read else {})}
 
 
 def execution(case, captured, *, nvme_dma_isolation=False, nvme_dma_test=False, nvme_dma_revoke=False,
@@ -616,18 +616,25 @@ def run(manifest_path: Path, out: Path, case: str, *, allow_qemu: bool = False,
     build_case = case if nvme_dma_test or nvme_dma_revoke or nvme_namespace or nvme_dma_timeout or nvme_block_read else None
     try:
         inputs = load_inputs(manifest_path, **options, dma_test_case=build_case)
-        bound = bindings(inputs, nvme_block_read=nvme_block_read)
+        bound = bindings(inputs, nvme_block_read=nvme_block_read, case=case)
         with tempfile.TemporaryDirectory(prefix="tessryn-io01-", dir=Path("/tmp").resolve()) as temporary:
             scratch = Path(temporary)
             for name, raw in inputs[3].items():
                 (scratch / name).write_bytes(raw)
             (scratch / "boot.img").write_bytes(inputs[1])
-            if nvme_block_read or (nvme_namespace and case == "present"):
-                (scratch / "namespace.raw").write_bytes(block_read_backing() if nvme_block_read else bytes(NAMESPACE_PROFILE["size_bytes"]))
+            backing = None
+            if nvme_block_read:
+                backing = block_read_backing(case)
+                require(len(backing) == NAMESPACE_PROFILE["size_bytes"]
+                        and digest(backing) == bound["namespace_backing"]["backing_sha256"],
+                        "read-only namespace does not match the selected profile")
+            elif nvme_namespace and case == "present":
+                backing = bytes(NAMESPACE_PROFILE["size_bytes"])
+            if backing is not None:
+                (scratch / "namespace.raw").write_bytes(backing)
             captured = capture(case, scratch, **options)
-            if nvme_block_read or (nvme_namespace and case == "present"):
-                require(regular_bytes(scratch / "namespace.raw", NAMESPACE_PROFILE["size_bytes"])
-                        == (block_read_backing() if nvme_block_read else bytes(NAMESPACE_PROFILE["size_bytes"])),
+            if backing is not None:
+                require(regular_bytes(scratch / "namespace.raw", len(backing)) == backing,
                         "read-only namespace backing changed")
         status, reason = captured.status, captured.reason
         require(load_inputs(manifest_path, **options, dma_test_case=build_case) == inputs, "capture inputs changed")
@@ -696,7 +703,7 @@ def verify_result(manifest_path: Path, out: Path, case: str, *, nvme_registers: 
             and result["reason"] == pass_reason(**options), "not a passed PCI/NVMe packet for the selected profile")
     build_case = case if nvme_dma_test or nvme_dma_revoke or nvme_namespace or nvme_dma_timeout or nvme_block_read else None
     inputs = load_inputs(manifest_path, **options, dma_test_case=build_case)
-    require(canonical(result["bindings"]) == canonical(bindings(inputs, nvme_block_read=nvme_block_read)),
+    require(canonical(result["bindings"]) == canonical(bindings(inputs, nvme_block_read=nvme_block_read, case=case)),
             "PCI packet input bindings differ")
     observed_execution = result["execution"]
     elapsed = observed_execution.get("elapsed_seconds") if type(observed_execution) is dict else None
@@ -748,7 +755,7 @@ def main():
     profile.add_argument("--nvme-dma-revoke", action="store_true", help="use the staged retained/revoked mapping profile")
     profile.add_argument("--nvme-namespace", action="store_true", help="use the fixed namespace discovery profile")
     profile.add_argument("--nvme-dma-timeout", action="store_true", help="verify expected checkpoint timeout and retained-page cleanup")
-    profile.add_argument("--nvme-block-read", action="store_true", help="use the fixed one-block read profile")
+    profile.add_argument("--nvme-block-read", action="store_true", help="use the fixed one- or four-block read profile")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--allow-qemu", action="store_true")
     mode.add_argument("--verify", action="store_true", help="check an existing packet without starting a guest")

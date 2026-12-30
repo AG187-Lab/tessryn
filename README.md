@@ -4,7 +4,7 @@ An original operating system for AI agents and distributed inference.
 
 Tessryn is designed to let servers and qualified laptops form a cluster, execute models through native accelerator drivers, and serve models larger than any individual worker can hold. Its kernel, execution interfaces and distributed services are being designed together around memory ownership, asynchronous work and measured resource budgets.
 
-**Status as of December 22, 2026.** The original x86-64 UEFI kernel boots in QEMU/OVMF, runs isolated user programs, and enforces a shared CPU budget across two emulated CPUs. A separate AWS CPU trial recorded two kernel boots around an independent Linux recovery, with cleanup verified. [First kernel](design/first-kernel.md) · [AWS CPU evidence](design/aws-boot-and-recovery.md#observed-cpu-qualification)
+**Status as of December 30, 2026.** The original x86-64 UEFI kernel boots in QEMU/OVMF, runs isolated user programs, and enforces a shared CPU budget across two emulated CPUs. A separate AWS CPU trial recorded two kernel boots around an independent Linux recovery, with cleanup verified. [First kernel](design/first-kernel.md) · [AWS CPU evidence](design/aws-boot-and-recovery.md#observed-cpu-qualification)
 
 In a [single-CPU QEMU test](design/k04-registered-channel.md#single-cpu-service-exercise), a fixed client and a RAM-backed service ran in separate domains. After a deliberate fault, the kernel restarted the service in a fresh domain. The replacement service answered two outstanding requests in reverse order. The client received both results in submission order.
 
@@ -14,7 +14,7 @@ A [timeout test](design/io02-nvme-dma-timeout.md) withholds a control signal aft
 
 A separate discovery profile identifies one read-only 8 MiB emulated namespace with 512-byte logical blocks. The absent control requires a successful Identify completion with all 4096 response bytes zero. Linux CI and a 60-file evidence audit cover both cases. [Namespace discovery](design/io02-nvme-namespace.md)
 
-The kernel can now [read one 512-byte block](design/io02-nvme-block-read.md) in QEMU. Block 7 returns the expected bytes. An out-of-range read leaves the response buffer untouched. Writes, persistence, installation and physical storage qualification remain open.
+The kernel can [read one or four 512-byte blocks](design/io02-nvme-block-read.md) in QEMU. It checks the final four sectors in order. A request starting or ending beyond the namespace leaves the entire response buffer untouched. Writes, persistence, installation and physical storage qualification remain open.
 
 On two emulated CPUs, the kernel charges a faulting task for its execution and preserves the running peer's reservation until the peer stops. A [block and wake test](design/k03-smp-budget.md) resumes a task without refilling its budget. A separate one-worker workload passed 13 QEMU boots covering scheduled arrivals and cancellation. Repeated runtime captures now retain safe failure metadata. The roadmap preserves earlier failures. Physical timing and inference performance still require qualified hardware. [Fault accounting](https://github.com/AG187-Lab/tessryn/pull/75) · [Scheduled workload results](design/k03-native-arrivals.md#verified-qemu-comparison)
 

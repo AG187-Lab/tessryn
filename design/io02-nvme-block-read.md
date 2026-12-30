@@ -1,4 +1,4 @@
-# One fixed read-only NVMe block operation in QEMU
+# Fixed one- and four-block NVMe reads in QEMU
 
 This bounded [IO02](https://github.com/AG187-Lab/tessryn/issues/10) experiment
 builds on [namespace discovery](io02-nvme-namespace.md) and
@@ -11,12 +11,14 @@ format, persistence or installation command.
 
 ## Fixed command and media contract
 
-Both separately built cases attach the same disposable read-only raw namespace.
-The backing starts with 8 MiB of zeroes. Only LBA 7 contains a 512-byte pattern:
-byte `i` is `(7 * 17 + i * 29 + 0x53) & 255`. The read response starts with
-4096 bytes of `0xa5`. The runner constructs the backing in private scratch
-space, opens both QEMU block layers read-only and checks the full backing
-unchanged afterward. No external backing file or host device is accepted.
+Each positive case and its range control share a disposable read-only raw
+namespace image. The single-block pair seeds only LBA 7. The four-block pair
+seeds only LBAs 16380 through 16383, the last four logical blocks. Within
+each seeded sector byte `i` is `(lba * 17 + i * 29 + 0x53) & 255` for `0 ≤ i < 512`.
+All other sectors are zero. The runner constructs the chosen image in private
+scratch space, checks its pinned digest before launch, opens both QEMU block
+layers read-only and verifies all 8 MiB unchanged afterward. No external
+backing file or host device is accepted.
 
 The guest uses four-entry admin queues. It publishes and awaits three commands
 sequentially: Identify Namespace (CID `0x0037`), Create I/O CQ (`0x0038`) and
@@ -25,12 +27,23 @@ final capture without queue wrap or overwrite. Namespace admission occurs
 before I/O queue creation. A separate response page preserves the full Identify
 response throughout the operation.
 
-The `read` case submits CID `0x003a`, opcode `0x02`, NSID 1, SLBA 7 and
-zero-based NLB 0, with one PRP1 and all other pointers/flags zero. It requires
-512 matching pattern bytes and an unchanged 3584-byte tail. The `out-of-range`
-case changes only SLBA to NSZE (16384), requires the pinned LBA-range/DNR
-completion, and requires all 4096 response bytes to remain `0xa5`.
-Both require the exact CID, SQID, head and phase, and zero VT-d fault state.
+Each image submits one Read with CID `0x003a`, opcode `0x02`, NSID 1, one
+page-aligned PRP1 and all other pointers and flags zero. NLB encodes the
+number of blocks minus one. The entire response page initially holds `0xa5`.
+
+| Image case | SLBA | NLB | Expected response | Raw CQ status |
+| --- | ---: | ---: | --- | --- |
+| `read` | 7 | 0 | 512 pattern bytes and 3584 unchanged bytes | `0x0001` |
+| `out-of-range` | 16384 | 0 | 4096 unchanged bytes | `0x8101` |
+| `last-four` | 16380 | 3 | 2048 ordered pattern bytes and 2048 unchanged bytes | `0x0001` |
+| `cross-end` | 16381 | 3 | 4096 unchanged bytes | `0x8101` |
+
+The four-block positive command ends exactly at the namespace boundary.
+Advancing its start by one leaves three valid sectors but crosses the boundary.
+The range control must reject the entire command without copying even that
+valid prefix. Sector-specific patterns expose duplication or reordering.
+The spare half-page makes an excess transfer observable. All cases require
+the exact CID, SQID, head and phase, and zero VT-d fault state.
 The pinned model checks bounds before payload mapping.
 [Pinned QEMU read path](https://github.com/qemu/qemu/blob/4fc49f46dc95d4a27de2509e7fceb2931e91faeb/hw/nvme/ctrl.c#L3642-L3712)
 
@@ -58,7 +71,7 @@ Operation outcome and cleanup outcome are recorded independently. Successful
 cleanup does not authorize memory reuse. Every queue, data and table page and
 the live translation domain remain reserved until VM exit on every outcome.
 
-The expected range error has its own manifest-bound case and is reported as a
+Each expected range error has its own manifest-bound case and is reported as a
 rejected operation with verified cleanup. Ordinary unexpected guest failures
 continue to reject a capture. In-flight cancellation, page retirement/reuse and
 a general block service remain separate work.
@@ -86,7 +99,9 @@ Every output directory must be new and under ignored `build/`.
 python3 -B -m unittest discover -s tests -p 'test_io02_nvme_block_read*.py' -v
 build/toolchain/bin/rustc --edition=2024 --test -D warnings --cfg io02_nvme_registers --cfg io02_nvme_admin_queues --cfg io02_nvme_dma_isolation --cfg io02_nvme_dma_test --cfg io02_nvme_namespace --cfg io02_nvme_block_read kernel/io01_pci.rs -o build/io02-block-read-host-tests
 build/io02-block-read-host-tests
-for case in read out-of-range; do
+build/toolchain/bin/rustc --edition=2024 --test -D warnings --cfg io02_nvme_registers --cfg io02_nvme_admin_queues --cfg io02_nvme_dma_isolation --cfg io02_nvme_dma_test --cfg io02_nvme_namespace --cfg io02_nvme_block_read --cfg io02_read_four_blocks kernel/io01_pci.rs -o build/io02-four-block-host-tests
+build/io02-four-block-host-tests
+for case in read out-of-range last-four cross-end; do
   python3 tools/build_io01_pci.py --nvme-block-read --case "$case" --out "build/io02-block-read/$case/a"
   python3 tools/build_io01_pci.py --nvme-block-read --case "$case" --out "build/io02-block-read/$case/b"
   python3 tools/build_io01_pci.py --nvme-block-read --case "$case" \
@@ -98,8 +113,9 @@ for case in read out-of-range; do
 done
 ```
 
-The PCI workflow builds twins and captures/replays both cases, retaining an
-explicit file allowlist. This exact-profile experiment does not complete IO01
+The PCI workflow builds twins and captures and replays all four cases.
+The original single-block artifact and the four-block artifact each have
+a separate 66-file allowlist. This exact-profile experiment does not complete IO01
 or IO02. Namespace writes, persistence, journal recovery, installation,
 physical/cloud qualification and inference performance measurement remain
 pending. No performance samples are collected.

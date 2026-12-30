@@ -21,7 +21,7 @@ The implementation backlog is [planning/backlog.json](../planning/backlog.json).
 
 ## Current progress
 
-December 22, 2026. The kernel can resume a blocked task under a shared CPU budget and read one fixed NVMe block in QEMU. Two offline tools check campaign records and account for worker time. Physical timing, durable storage and inference remain open.
+December 30, 2026. The kernel can resume a blocked task under a shared CPU budget and read one or four fixed NVMe blocks in QEMU. Two offline tools check campaign records and account for worker time. Physical timing, durable storage and inference remain open.
 
 | Work | What has run | Remaining gate |
 | --- | --- | --- |
@@ -52,6 +52,8 @@ The [offline audit #86](https://github.com/AG187-Lab/tessryn/pull/86) checks the
 The namespace discovery profile verifies one read-only 8 MiB namespace. NSZE, NCAP and NUSE are each 16384 blocks, with a selected 512-byte logical-block format. The absent case requires a successful completion and an entirely zero 4096-byte response. The [Linux workflow](https://github.com/AG187-Lab/tessryn/actions/runs/48216417688/job/148005298350) built twins, captured and replayed both cases, and exported an explicit 60-file allowlist checked by independent evidence review. These case-bound images are separate from the revocation profiles. All DMA pages and tables remain reserved. [Guide](io02-nvme-namespace.md) · [Discovery #84](https://github.com/AG187-Lab/tessryn/pull/84)
 
 The [checkpoint timeout test #89](https://github.com/AG187-Lab/tessryn/pull/89) withholds the serial release after Identify completes. The guest submits no second command and reports controller cleanup separately from the timeout. The [fixed read test #90](https://github.com/AG187-Lab/tessryn/pull/90) uses one I/O queue pair. Block 7 returns 512 expected bytes, leaving the rest of the page unchanged. Block 16384 is out of range and leaves all 4096 bytes untouched. Both profiles retain DMA memory until VM exit.
+
+The [four-block extension](io02-nvme-block-read.md#fixed-command-and-media-contract) reads sectors 16380 through 16383 in one command. Advancing the start by one sector makes only the final sector invalid. The test requires rejection of the whole request and an unchanged response page.
 
 **Physical boots completed: 0/13.** The physical comparison requires an identified machine with boot-media, console and independent recovery access, a working physical runtime and capture path, and clock calibration. Further AWS trials remain on hold. The two earlier AWS CPU boots retain their original scope. [Physical intake](hardware-intake.md) · [AWS CPU evidence](aws-boot-and-recovery.md#observed-cpu-qualification)
 
