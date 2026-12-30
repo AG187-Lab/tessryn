@@ -609,22 +609,24 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Test fixed block read and build case-bound twins
+      - name: Test one- and four-block reads and build case-bound twins
         run: |
           python3 -B -m unittest discover -s tests -p 'test_io02_nvme_block_read*.py' -v
           build/toolchain/bin/rustc --edition=2024 --test -D warnings --cfg io02_nvme_registers --cfg io02_nvme_admin_queues --cfg io02_nvme_dma_isolation --cfg io02_nvme_dma_test --cfg io02_nvme_namespace --cfg io02_nvme_block_read kernel/io01_pci.rs -o build/io02-block-read-host-tests
           build/io02-block-read-host-tests
+          build/toolchain/bin/rustc --edition=2024 --test -D warnings --cfg io02_nvme_registers --cfg io02_nvme_admin_queues --cfg io02_nvme_dma_isolation --cfg io02_nvme_dma_test --cfg io02_nvme_namespace --cfg io02_nvme_block_read --cfg io02_read_four_blocks kernel/io01_pci.rs -o build/io02-four-block-host-tests
+          build/io02-four-block-host-tests
           build/toolchain/bin/rustc --edition=2024 --test -D warnings --cfg io02_nvme_dma_test --cfg io02_nvme_block_read kernel/io02_vtd.rs -o build/io02-block-read-vtd-tests
           build/io02-block-read-vtd-tests
-          for case in read out-of-range; do
+          for case in read out-of-range last-four cross-end; do
             python3 tools/build_io01_pci.py --nvme-block-read --case "$case" --out "build/io02-block-read/$case/a"
             python3 tools/build_io01_pci.py --nvme-block-read --case "$case" --out "build/io02-block-read/$case/b"
             python3 tools/build_io01_pci.py --nvme-block-read --case "$case" --compare "build/io02-block-read/$case/a/manifest.json" "build/io02-block-read/$case/b/manifest.json"
           done
-      - name: Cross-check read payload and out-of-range control against paused QMP
+      - name: Cross-check read payloads and both range controls against paused QMP
         run: |
           status=0
-          for case in read out-of-range; do
+          for case in read out-of-range last-four cross-end; do
             if python3 tools/run_io01_pci.py --nvme-block-read --case "$case" --manifest "build/io02-block-read/$case/a/manifest.json" --out "build/io02-block-read/$case/run" --allow-qemu; then
               python3 tools/run_io01_pci.py --nvme-block-read --case "$case" --manifest "build/io02-block-read/$case/a/manifest.json" --out "build/io02-block-read/$case/run" --verify || status=1
             else
@@ -703,5 +705,78 @@ jobs:
             build/io02-block-read/out-of-range/run/io-sq.bin
             build/io02-block-read/out-of-range/run/io-cq.bin
             build/io02-block-read/out-of-range/run/read-data.bin
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: success()
+        with:
+          name: io02-nvme-four-block-evidence
+          path: |
+            build/io02-block-read/last-four/a/manifest.json
+            build/io02-block-read/last-four/a/BOOTX64.EFI
+            build/io02-block-read/last-four/a/boot.img
+            build/io02-block-read/last-four/a/notices/tessryn-LICENSE
+            build/io02-block-read/last-four/a/notices/tessryn-NOTICE
+            build/io02-block-read/last-four/a/notices/rust-LICENSE-APACHE
+            build/io02-block-read/last-four/a/notices/rust-LICENSE-MIT
+            build/io02-block-read/last-four/a/notices/rust-COPYRIGHT
+            build/io02-block-read/last-four/b/manifest.json
+            build/io02-block-read/last-four/b/BOOTX64.EFI
+            build/io02-block-read/last-four/b/boot.img
+            build/io02-block-read/last-four/b/notices/tessryn-LICENSE
+            build/io02-block-read/last-four/b/notices/tessryn-NOTICE
+            build/io02-block-read/last-four/b/notices/rust-LICENSE-APACHE
+            build/io02-block-read/last-four/b/notices/rust-LICENSE-MIT
+            build/io02-block-read/last-four/b/notices/rust-COPYRIGHT
+            build/io02-block-read/last-four/run/result.json
+            build/io02-block-read/last-four/run/serial.log
+            build/io02-block-read/last-four/run/stderr.log
+            build/io02-block-read/last-four/run/qmp-recv.log
+            build/io02-block-read/last-four/run/qmp-send.log
+            build/io02-block-read/last-four/run/nvme-registers.bin
+            build/io02-block-read/last-four/run/nvme-admin-final.bin
+            build/io02-block-read/last-four/run/vtd-state.bin
+            build/io02-block-read/last-four/run/vtd-tables.bin
+            build/io02-block-read/last-four/run/dma-sq.bin
+            build/io02-block-read/last-four/run/dma-cq.bin
+            build/io02-block-read/last-four/run/dma-data.bin
+            build/io02-block-read/last-four/run/vtd-fsts.bin
+            build/io02-block-read/last-four/run/vtd-frcd.bin
+            build/io02-block-read/last-four/run/io-sq.bin
+            build/io02-block-read/last-four/run/io-cq.bin
+            build/io02-block-read/last-four/run/read-data.bin
+            build/io02-block-read/cross-end/a/manifest.json
+            build/io02-block-read/cross-end/a/BOOTX64.EFI
+            build/io02-block-read/cross-end/a/boot.img
+            build/io02-block-read/cross-end/a/notices/tessryn-LICENSE
+            build/io02-block-read/cross-end/a/notices/tessryn-NOTICE
+            build/io02-block-read/cross-end/a/notices/rust-LICENSE-APACHE
+            build/io02-block-read/cross-end/a/notices/rust-LICENSE-MIT
+            build/io02-block-read/cross-end/a/notices/rust-COPYRIGHT
+            build/io02-block-read/cross-end/b/manifest.json
+            build/io02-block-read/cross-end/b/BOOTX64.EFI
+            build/io02-block-read/cross-end/b/boot.img
+            build/io02-block-read/cross-end/b/notices/tessryn-LICENSE
+            build/io02-block-read/cross-end/b/notices/tessryn-NOTICE
+            build/io02-block-read/cross-end/b/notices/rust-LICENSE-APACHE
+            build/io02-block-read/cross-end/b/notices/rust-LICENSE-MIT
+            build/io02-block-read/cross-end/b/notices/rust-COPYRIGHT
+            build/io02-block-read/cross-end/run/result.json
+            build/io02-block-read/cross-end/run/serial.log
+            build/io02-block-read/cross-end/run/stderr.log
+            build/io02-block-read/cross-end/run/qmp-recv.log
+            build/io02-block-read/cross-end/run/qmp-send.log
+            build/io02-block-read/cross-end/run/nvme-registers.bin
+            build/io02-block-read/cross-end/run/nvme-admin-final.bin
+            build/io02-block-read/cross-end/run/vtd-state.bin
+            build/io02-block-read/cross-end/run/vtd-tables.bin
+            build/io02-block-read/cross-end/run/dma-sq.bin
+            build/io02-block-read/cross-end/run/dma-cq.bin
+            build/io02-block-read/cross-end/run/dma-data.bin
+            build/io02-block-read/cross-end/run/vtd-fsts.bin
+            build/io02-block-read/cross-end/run/vtd-frcd.bin
+            build/io02-block-read/cross-end/run/io-sq.bin
+            build/io02-block-read/cross-end/run/io-cq.bin
+            build/io02-block-read/cross-end/run/read-data.bin
           if-no-files-found: error
           retention-days: 14

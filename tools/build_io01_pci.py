@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -26,7 +27,6 @@ DMA_CASES = ("present", "blocked")
 DMA_TEST_CASES = ("allowed", "denied")
 DMA_REVOKE_CASES = ("retained", "revoked")
 DMA_TIMEOUT_CASES = ("checkpoint-timeout",)
-BLOCK_READ_CASES = ("read", "out-of-range")
 CASE_FLAGS = ["--cfg", 'k01_case="normal"', "--cfg", "k01_emulator", "--cfg", "io01_pci"]
 ARTIFACT_TYPE = "tessryn-io01-pci"
 NVME_ARTIFACT_TYPE = "tessryn-io02-nvme-registers"
@@ -46,14 +46,35 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def block_read_pattern() -> bytes:
-    """The sole readable sector has a fixed, source-bound nonzero pattern."""
-    return bytes((7 * 17 + index * 29 + 0x53) & 255 for index in range(512))
+class ReadCommand(NamedTuple):
+    lba: int
+    blocks: int
+
+    @property
+    def crosses_end(self) -> bool:
+        return self.lba + self.blocks > NAMESPACE_PROFILE["size_bytes"] // NAMESPACE_PROFILE["logical_block_bytes"]
 
 
-def block_read_backing() -> bytes:
+READ_COMMANDS = {
+    "read": ReadCommand(7, 1),
+    "out-of-range": ReadCommand(16384, 1),
+    "last-four": ReadCommand(16380, 4),
+    "cross-end": ReadCommand(16381, 4),
+}
+BLOCK_READ_CASES = tuple(READ_COMMANDS)
+
+
+def block_read_pattern(lba: int = 7) -> bytes:
+    """Differentiate adjacent sectors even when the payload fits on one page."""
+    return bytes((lba * 17 + index * 29 + 0x53) & 255 for index in range(512))
+
+
+def block_read_backing(case: str = "read") -> bytes:
+    # Each negative control uses its positive partner's exact immutable media.
+    seed = READ_COMMANDS["last-four" if READ_COMMANDS[case].blocks == 4 else "read"]
     data = bytearray(NAMESPACE_PROFILE["size_bytes"])
-    data[7 * 512:8 * 512] = block_read_pattern()
+    for lba in range(seed.lba, seed.lba + seed.blocks):
+        data[lba * 512:(lba + 1) * 512] = block_read_pattern(lba)
     return bytes(data)
 
 
@@ -62,6 +83,15 @@ BLOCK_READ_PROFILE = {
     "pattern": "(lba * 17 + index * 29 + 0x53) & 255",
     "backing_sha256": digest(block_read_backing()),
 }
+FOUR_BLOCK_PROFILE = {
+    **BLOCK_READ_PROFILE,
+    "pattern_lba": READ_COMMANDS["last-four"].lba, "pattern_blocks": READ_COMMANDS["last-four"].blocks,
+    "backing_sha256": digest(block_read_backing("last-four")),
+}
+
+
+def block_read_profile(case: str) -> dict:
+    return FOUR_BLOCK_PROFILE if READ_COMMANDS[case].blocks == 4 else BLOCK_READ_PROFILE
 
 
 def artifact(name: str, data: bytes) -> dict:
@@ -113,7 +143,9 @@ def case_flags(nvme_registers: bool, *, nvme_admin_queues: bool = False,
             flags += ["--cfg", "io02_nvme_dma_timeout"]
         if nvme_block_read:
             flags += ["--cfg", "io02_nvme_block_read"]
-            if case == "out-of-range":
+            if READ_COMMANDS[case].blocks == 4:
+                flags += ["--cfg", "io02_read_four_blocks"]
+            if READ_COMMANDS[case].crosses_end:
                 flags += ["--cfg", "io02_read_out_of_range"]
         return flags
     return CASE_FLAGS + ["--cfg", "io02_nvme_registers"] if nvme_registers else CASE_FLAGS
@@ -160,7 +192,7 @@ def description(source: dict, toolchain: dict, efi: bytes, disk: bytes, notices:
                                            nvme_dma_revoke, nvme_namespace, nvme_dma_timeout, nvme_block_read),
             **({"case": case} if case is not None else {}),
             **({"namespace_profile": NAMESPACE_PROFILE} if nvme_namespace else {}),
-            **({"block_read_profile": BLOCK_READ_PROFILE} if nvme_block_read else {}),
+            **({"block_read_profile": block_read_profile(case)} if nvme_block_read else {}),
             "profile": PROFILE, "source": source, "toolchain": toolchain,
             "rust_case_flags": case_flags(nvme_registers, nvme_admin_queues=nvme_admin_queues,
                                           nvme_dma_isolation=nvme_dma_isolation, nvme_dma_test=nvme_dma_test,
@@ -244,7 +276,7 @@ def main() -> int:
     profile.add_argument("--nvme-dma-revoke", action="store_true", help="build or compare a staged DMA revocation image")
     profile.add_argument("--nvme-namespace", action="store_true", help="build or compare fixed namespace discovery images")
     profile.add_argument("--nvme-dma-timeout", action="store_true", help="build or compare the bounded checkpoint-timeout image")
-    profile.add_argument("--nvme-block-read", action="store_true", help="build or compare a bounded one-block read image")
+    profile.add_argument("--nvme-block-read", action="store_true", help="build or compare a bounded one- or four-block read image")
     parser.add_argument("--case",
                         choices=(*DMA_TEST_CASES, *DMA_REVOKE_CASES, *CASES, *DMA_TIMEOUT_CASES, *BLOCK_READ_CASES),
                         help="required for DMA transfer, revocation, namespace discovery, control timeout or block read")

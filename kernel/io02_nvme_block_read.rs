@@ -1,4 +1,4 @@
-//! One fixed logical-block Read after bounded namespace and queue admission.
+//! One fixed single- or four-block Read after bounded namespace and queue admission.
 
 use super::{BUS_MASTER, COMPLETION_POLLS, CONFIGURATION, CQ_IOVA,
             DeviceIo, Register, SQ_IOVA};
@@ -8,10 +8,20 @@ const IO_SQ_IOVA: u64 = 0x0100_3000;
 const IO_CQ_IOVA: u64 = 0x0100_4000;
 const READ_IOVA: u64 = 0x0100_5000;
 const READ_CID: u16 = 0x003a;
-const READ_LBA: u64 = 7;
 const BLOCKS: u64 = 16384;
 const PAGE_BYTES: usize = 4096;
 const LBA_BYTES: usize = 512;
+const FOUR_BLOCKS: bool = cfg!(io02_read_four_blocks);
+const COUNT: usize = if FOUR_BLOCKS { 4 } else { 1 };
+const READ_LBA: u64 = if FOUR_BLOCKS { BLOCKS - COUNT as u64 } else { 7 };
+const READ_BYTES: usize = COUNT * LBA_BYTES;
+const _: () = assert!(COUNT > 0 && READ_BYTES < PAGE_BYTES && READ_LBA + COUNT as u64 <= BLOCKS);
+
+fn start_lba(out_of_range: bool) -> u64 {
+    // The four-block negative control starts inside the namespace but
+    // would transfer one block beyond it. The controller must reject it all.
+    if out_of_range { BLOCKS - COUNT as u64 + 1 } else { READ_LBA }
+}
 
 fn create_cq_command() -> [u32; 16] {
     let mut words = [0; 16];
@@ -36,14 +46,16 @@ fn read_command(out_of_range: bool) -> [u32; 16] {
     words[0] = 2 | (u32::from(READ_CID) << 16);
     words[1] = 1;
     words[6] = READ_IOVA as u32;
-    words[10] = if out_of_range { BLOCKS } else { READ_LBA } as u32;
-    // SLBA high=0, NLB=0 means exactly one logical block. No PRP2/metadata.
+    words[10] = start_lba(out_of_range) as u32;
+    words[12] = (COUNT - 1) as u32; // NLB is zero-based. PRP2 and metadata stay zero.
     words
 }
 
 fn payload_matches(mut byte: impl FnMut(usize) -> u8, out_of_range: bool) -> bool {
-    (0..PAGE_BYTES).all(|index| byte(index) == if !out_of_range && index < LBA_BYTES {
-        ((READ_LBA * 17 + index as u64 * 29 + 0x53) & 255) as u8
+    (0..PAGE_BYTES).all(|index| byte(index) == if !out_of_range && index < READ_BYTES {
+        let lba = READ_LBA + (index / LBA_BYTES) as u64;
+        let offset = (index % LBA_BYTES) as u64;
+        ((lba * 17 + offset * 29 + 0x53) & 255) as u8
     } else { 0xa5 })
 }
 
@@ -290,8 +302,13 @@ pub(super) fn run(
         }
     }
     if let (Ok(observed), Ok(())) = (&outcome.operation, &outcome.cleanup) {
-        let case = if out_of_range { "out-of-range" } else { "read" };
-        let lba = if out_of_range { BLOCKS } else { READ_LBA };
+        let case = match (FOUR_BLOCKS, out_of_range) {
+            (false, false) => "read",
+            (false, true) => "out-of-range",
+            (true, false) => "last-four",
+            (true, true) => "cross-end",
+        };
+        let lba = start_lba(out_of_range);
         crate::diagnostics::print(format_args!(
             "TESSRYN_IO02_NVME_READ case={case} ns_data={ns_data:#018x} iosq={:#018x} iocq={:#018x} data={:#018x} lba={lba} cq_status={:#06x} fsts=0x00000000 fault_lo=0x0000000000000000 fault_hi=0x0000000000000000 bme=0\n",
             pages[3], pages[4], pages[5], observed.cq_status,
@@ -318,7 +335,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn commands_admit_only_two_fixed_io_queues_and_one_block_with_one_pointer() {
+    fn commands_admit_only_two_fixed_io_queues_and_one_read_with_one_pointer() {
         let mut cq = [0; 16];
         cq[0] = 0x0038_0005; cq[6] = 0x0100_4000; cq[10] = 0x0001_0001; cq[11] = 1;
         assert_eq!(create_cq_command(), cq);
@@ -328,25 +345,38 @@ mod tests {
         for out_of_range in [false, true] {
             let mut read = [0; 16];
             read[0] = 0x003a_0002; read[1] = 1; read[6] = 0x0100_5000;
-            read[10] = if out_of_range { 16384 } else { 7 };
+            if cfg!(io02_read_four_blocks) {
+                read[10] = if out_of_range { 16381 } else { 16380 };
+                read[12] = 3;
+            } else {
+                read[10] = if out_of_range { 16384 } else { 7 };
+            }
             assert_eq!(read_command(out_of_range), read);
         }
     }
 
     #[test]
-    fn positive_sector_and_full_tail_or_negative_full_canary_are_required() {
+    fn positive_payload_and_full_tail_or_negative_full_canary_are_required() {
         let mut page = [0xa5; PAGE_BYTES];
         assert!(payload_matches(|index| page[index], true));
         assert!(!payload_matches(|index| page[index], false));
-        for (index, byte) in page[..LBA_BYTES].iter_mut().enumerate() {
-            *byte = ((READ_LBA * 17 + index as u64 * 29 + 0x53) & 255) as u8;
+        let sectors: &[usize] = if cfg!(io02_read_four_blocks) { &[16380, 16381, 16382, 16383] } else { &[7] };
+        for (sector, lba) in page.chunks_mut(512).zip(sectors) {
+            for (index, byte) in sector.iter_mut().enumerate() {
+                *byte = ((lba * 17 + index * 29 + 0x53) & 255) as u8;
+            }
         }
         assert!(payload_matches(|index| page[index], false));
         assert!(!payload_matches(|index| page[index], true));
-        for index in [0, LBA_BYTES - 1, LBA_BYTES, PAGE_BYTES - 1] {
+        for index in [0, 511, 512, 1023, 1024, 1535, 1536, 2047, 2048, PAGE_BYTES - 1] {
             page[index] ^= 1;
             assert!(!payload_matches(|index| page[index], false));
             page[index] ^= 1;
+            assert!(!payload_matches(|i| if i == index { 0 } else { 0xa5 }, true));
+        }
+        if cfg!(io02_read_four_blocks) {
+            page.copy_within(0..512, 512);
+            assert!(!payload_matches(|index| page[index], false));
         }
     }
 
