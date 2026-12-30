@@ -90,6 +90,35 @@ class ProcessHarnessTests(unittest.TestCase):
         self.assertGreater(len(result.stdout) + len(result.stderr), 0)
         self.assertLess(result.elapsed_seconds, 2.0)
 
+    @unittest.skipUnless(hasattr(os, "waitid") and hasattr(os, "WNOWAIT"),
+                         "requires observing child exit without reaping")
+    def test_log_budget_survives_exit_before_capture(self) -> None:
+        actual_popen = subprocess.Popen
+
+        def exited_leader(*args, **kwargs):
+            child = actual_popen(*args, **kwargs)
+            # Deliver the small, finite output only after the leader is a zombie.
+            os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+            return child
+
+        with patch("tools.g03.process.subprocess.Popen", side_effect=exited_leader):
+            result = self.run_script("print('123456789')", limit=8)
+        self.assertEqual(result.status, "log_limit", result.reason)
+        self.assertEqual(result.stdout, b"12345678")
+        self.assertEqual(result.returncode, 0)
+
+    def test_log_budget_retains_group_cleanup_errors(self) -> None:
+        # Even if the leader exited, its descendants may still be running.
+        with patch("tools.g03.process.os.killpg", side_effect=PermissionError) as kill_group:
+            result = self.run_script("print('123456789')", limit=8)
+        self.assertEqual(result.status, "fail")
+        self.assertIn("log budget", result.reason)
+        self.assertIn("PermissionError", result.reason)
+        self.assertEqual(result.stdout, b"12345678")
+        self.assertEqual([call.args[1] for call in kill_group.call_args_list],
+                         [signal.SIGTERM, signal.SIGKILL])
+        self.assertIsNotNone(result.returncode)
+
     def test_output_flood_is_stopped(self) -> None:
         result = self.run_script(
             "import os\nwhile True: os.write(1, b'x' * 8192)", limit=1024
