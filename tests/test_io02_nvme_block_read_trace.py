@@ -16,14 +16,21 @@ from tools import io02_nvme_block_read_trace as trace
 from tools import run_io01_pci as runner
 
 NS_DATA, IO_SQ, IO_CQ, READ_DATA = 0x12b000, 0x12c000, 0x12d000, 0x12e000
+# Expected SLBA, raw zero-based NLB and completion status including phase.
+COMMANDS = {"read": (7, 0, 1), "out-of-range": (16384, 0, 0x8101),
+            "last-four": (16380, 3, 1), "cross-end": (16381, 3, 0x8101)}
+
+
+def sector(lba):
+    return bytes((lba * 17 + i * 29 + 0x53) % 256 for i in range(512))
 
 
 def serial(case="read"):
     data = b"".join(line for line in namespace_serial().splitlines(keepends=True)
                      if not line.startswith(b"TESSRYN_IO02_DMA_TEST"))
     data = data.replace(b"image_end=0x12c000", b"image_end=0x12f000")
-    lba, status, operation, reason = ((7, 1, "completed", "none") if case == "read"
-                                     else (16384, 0x8101, "rejected", "read-lba-range"))
+    lba, _, status = COMMANDS[case]
+    operation, reason = ("completed", "none") if status == 1 else ("rejected", "read-lba-range")
     read = (f"TESSRYN_IO02_NVME_READ case={case} ns_data=0x{NS_DATA:016x} iosq=0x{IO_SQ:016x} "
             f"iocq=0x{IO_CQ:016x} data=0x{READ_DATA:016x} lba={lba} cq_status=0x{status:04x} "
             "fsts=0x00000000 fault_lo=0x0000000000000000 fault_hi=0x0000000000000000 bme=0\n"
@@ -56,11 +63,16 @@ def snapshots(case="read"):
     iosq = bytearray(4096)
     struct.pack_into("<II", iosq, 0, 0x003a0002, 1)
     struct.pack_into("<Q", iosq, 24, 0x1005000)
-    struct.pack_into("<Q", iosq, 40, 7 if case == "read" else 16384)
+    lba, nlb, status = COMMANDS[case]
+    struct.pack_into("<Q", iosq, 40, lba)
+    struct.pack_into("<H", iosq, 48, nlb)
     files[trace.IO_SQ_FILE] = bytes(iosq)
-    files[trace.IO_CQ_FILE] = struct.pack("<IIII", 0, 0, 0x10001, 0x1003a if case == "read" else 0x8101003a) + bytes(4080)
-    files[trace.READ_DATA_FILE] = ((bytes((7 * 17 + i * 29 + 0x53) % 256 for i in range(512))
-                                  + b"\xa5" * 3584) if case == "read" else b"\xa5" * 4096)
+    files[trace.IO_CQ_FILE] = struct.pack("<IIII", 0, 0, 0x10001, (status << 16) | 0x3a) + bytes(4080)
+    if case == "last-four":
+        payload = sector(16380) + sector(16381) + sector(16382) + sector(16383)
+    else:
+        payload = sector(7) if case == "read" else b""
+    files[trace.READ_DATA_FILE] = payload + b"\xa5" * (4096 - len(payload))
     return files
 
 
@@ -90,7 +102,15 @@ def observe(case="read", *, data=None, files=None, stderr=b"", received=None, se
 
 class BlockReadTests(unittest.TestCase):
     def test_profiles_bind_case_and_both_use_the_same_read_only_namespace(self):
+        self.assertEqual(set(builder.BLOCK_READ_CASES), set(COMMANDS))
         flags = builder.case_flags(False, nvme_block_read=True, case="read")
+        four = flags + ["--cfg", "io02_read_four_blocks"]
+        self.assertEqual(builder.case_flags(False, nvme_block_read=True, case="last-four"), four)
+        self.assertEqual(builder.case_flags(False, nvme_block_read=True, case="cross-end"),
+                         four + ["--cfg", "io02_read_out_of_range"])
+        for case in COMMANDS:
+            self.assertEqual(runner.qemu_command(case, nvme_block_read=True),
+                             runner.qemu_command("read", nvme_block_read=True))
         self.assertEqual(builder.case_flags(False, nvme_block_read=True, case="out-of-range"),
                          flags + ["--cfg", "io02_read_out_of_range"])
         for name in ("io02_nvme_registers", "io02_nvme_admin_queues", "io02_nvme_dma_isolation",
@@ -135,17 +155,35 @@ class BlockReadTests(unittest.TestCase):
         self.assertEqual(backing[8 * 512:], bytes((8 << 20) - 8 * 512))
         self.assertEqual(backing[7 * 512:8 * 512], bytes((7 * 17 + i * 29 + 0x53) & 255 for i in range(512)))
         self.assertEqual(builder.digest(backing), builder.BLOCK_READ_PROFILE["backing_sha256"])
-        bound = runner.bindings((b"manifest", b"disk", "qemu", {}), nvme_block_read=True)
+        bound = runner.bindings((b"manifest", b"disk", "qemu", {}), nvme_block_read=True, case="read")
         self.assertEqual(bound["namespace_backing"], builder.BLOCK_READ_PROFILE)
         self.assertNotIn("namespace_backing", runner.bindings((b"manifest", b"disk", "qemu", {})))
 
-    def test_both_cases_retain_namespace_identity_and_independent_containment(self):
+    def test_last_four_seeded_sectors_and_matching_negative_control(self):
+        backing = builder.block_read_backing("last-four")
+        self.assertEqual(len(backing), 8 << 20)
+        self.assertEqual(builder.block_read_backing("cross-end"), backing)
+        self.assertEqual(backing[:-2048], bytes((8 << 20) - 2048))
+        sectors = [backing[lba * 512:(lba + 1) * 512] for lba in range(16380, 16384)]
+        self.assertEqual(len(set(sectors)), 4)
+        self.assertEqual(sectors, [sector(i) for i in range(16380, 16384)])
+        for case in ("last-four", "cross-end"):
+            inputs = (b"manifest", b"disk", "qemu", {})
+            profile = runner.bindings(inputs, nvme_block_read=True, case=case)["namespace_backing"]
+            self.assertEqual(profile["backing_sha256"], builder.digest(backing))
+            self.assertEqual((profile["pattern_lba"], profile["pattern_blocks"]), (16380, 4))
+            self.assertNotEqual(profile["backing_sha256"], builder.BLOCK_READ_PROFILE["backing_sha256"])
+
+    def test_all_cases_retain_namespace_identity_and_independent_containment(self):
         for case in builder.BLOCK_READ_CASES:
             result = observe(case)
             self.assertNotIn("nvme_dma_test", result)
             self.assertEqual(result["nvme_namespace"]["capacity_bytes"], 8 << 20)
-            self.assertEqual(result["nvme_block_read"]["blocks"], 1)
-            self.assertEqual(result["containment"]["operation"], "completed" if case == "read" else "rejected")
+            lba, nlb, status = COMMANDS[case]
+            self.assertEqual(result["nvme_block_read"]["lba"], lba)
+            self.assertEqual(result["nvme_block_read"]["blocks"], nlb + 1)
+            self.assertEqual(result["nvme_block_read"]["cq_status"], status)
+            self.assertEqual(result["containment"]["operation"], "completed" if status == 1 else "rejected")
             self.assertEqual(result["containment"]["dma_disposition"], "reserved_until_vm_exit")
             self.assertEqual(len(runner.snapshot_requests(case, nvme_block_read=True, serial=serial(case))), 12)
 
@@ -170,9 +208,34 @@ class BlockReadTests(unittest.TestCase):
                 with self.subTest(case=case, filename=filename, offset=offset), self.assertRaises(ValueError):
                     observe(case, files=files)
 
-    def test_payload_and_canary_are_checked_in_full_in_both_cases(self):
+    def test_multi_block_order_length_and_no_partial_transfer_across_end(self):
+        files = snapshots("last-four")
+        correct = files[trace.READ_DATA_FILE]
+        for bad in (correct[512:1024] + correct[:512] + correct[1024:],
+                    correct[:512] * 4 + correct[2048:], correct[:1536] + b"\xa5" * 2560):
+            with self.assertRaises(ValueError):
+                observe("last-four", files={**files, trace.READ_DATA_FILE: bad})
+        for case in ("last-four", "cross-end"):
+            for count in (0, 1, 2, 4, 7, 0x10003):
+                changed = snapshots(case)
+                sq = bytearray(changed[trace.IO_SQ_FILE])
+                struct.pack_into("<I", sq, 48, count)
+                changed[trace.IO_SQ_FILE] = bytes(sq)
+                with self.subTest(case=case, count=count), self.assertRaises(ValueError):
+                    observe(case, files=changed)
+        # Even the valid three-sector prefix must not reach the DMA page.
+        partial = snapshots("cross-end")
+        partial[trace.READ_DATA_FILE] = correct[512:2048] + b"\xa5" * 2560
+        with self.assertRaises(ValueError):
+            observe("cross-end", files=partial)
+        for case, other in (("read", "last-four"), ("out-of-range", "cross-end"),
+                            ("last-four", "cross-end"), ("cross-end", "last-four")):
+            with self.subTest(case=case, other=other), self.assertRaises(ValueError):
+                observe(case, data=serial(other))
+
+    def test_payload_and_canary_are_checked_in_full_in_all_cases(self):
         for case in builder.BLOCK_READ_CASES:
-            for offset in (0, 511, 512, 4095):
+            for offset in (0, 511, 512, 1023, 1024, 1535, 1536, 2047, 2048, 4095):
                 files = snapshots(case)
                 data = bytearray(files[trace.READ_DATA_FILE]); data[offset] ^= 1
                 files[trace.READ_DATA_FILE] = bytes(data)
@@ -227,7 +290,7 @@ class BlockReadTests(unittest.TestCase):
             logs.update(files)
             inputs = (b"manifest", b"disk", "qemu hash", {})
             result = {**runner.header(case, nvme_block_read=True), "status": "pass", "reason": runner.BLOCK_READ_PASS_REASON,
-                      "bindings": runner.bindings(inputs, nvme_block_read=True),
+                      "bindings": runner.bindings(inputs, nvme_block_read=True, case=case),
                       "execution": runner.execution(case, runner.Capture("completed", "serial, QMP and process streams completed", 0, 1), nvme_block_read=True),
                       "observations": observe(case), "logs": [runner.reference(name, raw) for name, raw in logs.items()]}
             with tempfile.TemporaryDirectory() as temporary, patch.object(runner, "load_inputs", return_value=inputs):
@@ -262,6 +325,17 @@ class BlockReadTests(unittest.TestCase):
             (out / "boot.img").write_bytes(b"changed")
             manifest_path.write_bytes(builder.canonical(manifest))
             with self.assertRaises(ValueError): builder.validate_build(manifest_path, nvme_block_read=True, case="read")
+
+    def test_four_block_capture_rejects_a_single_block_disk_before_launch(self):
+        inputs = (b"manifest", b"disk", "qemu hash", {})
+        with tempfile.TemporaryDirectory() as temporary, patch.object(runner, "load_inputs", return_value=inputs), \
+                patch.object(runner, "fresh_output", return_value=Path(temporary)), \
+                patch.object(runner, "block_read_backing", return_value=builder.block_read_backing("read")), \
+                patch.object(runner, "capture") as launch:
+            result = runner.run(Path(temporary) / "manifest.json", Path(temporary), "last-four",
+                                allow_qemu=True, nvme_block_read=True)
+            self.assertEqual(result["status"], "fail")
+            launch.assert_not_called()
 
     def test_capture_uses_fresh_expected_backing_and_rejects_changed_backing(self):
         inputs = (b"manifest", b"disk", "qemu hash", {})

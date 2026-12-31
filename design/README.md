@@ -22,6 +22,7 @@ These documents record research, architectural decisions, implementation gates a
 | [Native memory isolation slice](k02-native-slice.md) | Four single-CPU CPL3 memory probes, artifact-bound traps and remaining K02 gates |
 | [Native memory isolation matrix](k02-native-matrix.md) | Ten fresh single-CPU CPL3 cases, protected request dispatch and ordered revocation/reuse |
 | [Resumable region service](k02-region-service.md) | Reusable bounded request dispatch, two CPL3 programs, context preservation and trusted teardown |
+| [Local registered channel](k04-registered-channel.md) | Two outstanding requests, ordered completion, cancellation and a single-CPU service restart |
 | [Scheduler policy preparation](k03-preparation.md) | Shared lifetime CPU caps, protected reservations, deadlines and retained stop ownership |
 | [Single-CPU timer preemption](k03-timer-preemption.md) | HPET/PIC interrupts, resumable CPL3 contexts, strict actual-time budgets and evidence requirements |
 | [Two-CPU kernel bootstrap](k03-smp-bootstrap.md) | ACPI admission, original INIT/SIPI, private AP CPU state, source-bound IPIs and retained-memory stop |
@@ -42,7 +43,7 @@ These documents record research, architectural decisions, implementation gates a
 | [NVMe DMA mapping revocation](io02-nvme-dma-revocation.md) | Direct before/after evidence for mapping removal after a completed transfer |
 | [NVMe DMA checkpoint timeout](io02-nvme-dma-timeout.md) | Expected control timeout after a completed transfer, with separate cleanup and retained-memory evidence |
 | [Fixed NVMe namespace discovery](io02-nvme-namespace.md) | Present/absent Identify Namespace controls for one read-only 8 MiB QEMU namespace |
-| [Fixed NVMe block read](io02-nvme-block-read.md) | One read-only sector and an out-of-range control on a disposable QEMU namespace |
+| [Fixed NVMe block read](io02-nvme-block-read.md) | One- and four-sector reads with start and end range controls on a disposable QEMU namespace |
 | [Evaluation evidence](evaluation-evidence.md) | Schemas, preregistration, holdouts and measurement rules |
 | [Research](research.md) | Dated primary sources, applicability and open questions |
 | [Review findings](review.md) | Adversarial findings and their resolutions |
@@ -73,7 +74,7 @@ The [in-kernel benchmark experiment](native-kernel-benchmarks.md) separately
 executes 13 fixed cases and 208 raw TSC samples with retained capture bindings.
 The [shared-budget profile](k03-smp-budget.md) exercises two emulated CPUs, and
 the [scheduled workload](k03-native-arrivals.md) tests cancellation on one
-user-mode worker. In QEMU the kernel can [read one NVMe block](io02-nvme-block-read.md)
+user-mode worker. In QEMU the kernel can [read one or four NVMe blocks](io02-nvme-block-read.md)
 and [shut down the controller after a checkpoint timeout](io02-nvme-dma-timeout.md).
 The [roadmap](roadmap.md#current-progress) tracks physical qualification and
 the planned single-instance EC2 GPU inference step. GPU execution and inference

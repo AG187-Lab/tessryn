@@ -178,6 +178,11 @@ unsafe fn initialize_zeroed_page(page: *mut u64, seed: u64) -> Result<(), ()> {
 }
 
 impl NativeMemory {
+    /// Only the trusted single-CPU channel dispatcher may borrow the policy.
+    /// No handle or mutable policy reference crosses into a client or service.
+    #[cfg(k04_channel)]
+    pub(crate) fn channel_policy(&mut self) -> &mut Policy { &mut self.policy }
+
     pub fn protected_state_address(&self) -> u64 { self as *const Self as u64 }
     pub fn available_pages(&self) -> u64 { self.policy.frames().available_pages() }
     pub fn allocated_pages(&self) -> u64 { self.policy.frames().allocated_pages() }

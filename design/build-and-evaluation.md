@@ -145,6 +145,11 @@ including build or input hashing. The process session is terminated and killed
 when needed, including descendants whose leader has exited. SIGINT/SIGTERM
 cancels an active subprocess and preserves a cancellation result. Output is
 retained up to the declared cap, with truncation reported as `log_limit`.
+
+On macOS, when output exceeds the log budget, the harness first waits up to
+5 ms to reap the exiting process leader. This can prevent a spurious permission
+error when the leader is the last process in its group. The harness still sends
+SIGTERM and SIGKILL to the group to stop any descendants.
 If the host denies session termination or reaping, cleanup still closes pipes
 and restores signal handlers; the retained outcome is an explicit failure with
 its original execution reason and cleanup error, never a pass.

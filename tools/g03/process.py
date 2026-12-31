@@ -9,6 +9,7 @@ from pathlib import Path
 import selectors
 import signal
 import subprocess
+import sys
 import threading
 import time
 
@@ -107,6 +108,16 @@ def run_bounded(command: list[str], cwd: Path, timeout_seconds: float,
             # exited. A descendant may close its pipes and keep running otherwise.
             cleanup_errors = []
             try:
+                # A log overflow can precede EOF and the usual poll. Darwin
+                # can return EPERM when the only group member is exiting.
+                # Allow a short reap, then still signal the entire group.
+                if status == "log_limit" and sys.platform == "darwin":
+                    try:
+                        child.wait(timeout=0.005)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    except OSError as error:
+                        cleanup_errors.append(type(error).__name__)
                 try:
                     kill_group(signal.SIGTERM)
                 except OSError as error:

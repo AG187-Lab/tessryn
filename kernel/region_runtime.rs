@@ -1,5 +1,5 @@
 //! Shared single-CPU region backend and protected, image-bound task contexts.
-//! No policy/MMU mutable borrow survives entry. The trap callback captures CPU
+//! The trap callback never borrows the memory policy or mapper. It captures CPU
 //! and profile IRQ state before returning to the owning kernel continuation.
 use crate::diagnostics::{fail, print};
 use crate::k02_memory::{
@@ -46,7 +46,9 @@ fn case_name() -> &'static str {
     }
 }
 global_asm!(include_str!("region_entry.S"));
-#[cfg(not(k03_timer))]
+#[cfg(k04_channel)]
+global_asm!(include_str!("channel_programs.S"));
+#[cfg(not(any(k03_timer, k04_channel)))]
 global_asm!(include_str!("region_programs.S"));
 #[cfg(k03_timer)]
 global_asm!(include_str!("timer_programs.S"));
@@ -68,7 +70,7 @@ struct Contract {
     addresses: [u64; 4],
     request_size: u64,
 }
-#[cfg(not(k03_timer))]
+#[cfg(not(any(k03_timer, k04_channel)))]
 #[used]
 #[unsafe(no_mangle)]
 static K02_REGION_SERVICE_CONTRACT: Contract = Contract {
@@ -133,9 +135,11 @@ const EMPTY_TASK: Task = Task {
     resumes: 0,
     cr2: 0,
 };
-static mut TASKS: [Task; 2] = [EMPTY_TASK; 2];
-static mut ACTIVE: usize = 2;
-static mut ROOTS: [Tables<16>; 2] = [const { Tables::empty() }; 2];
+// Only the channel profile provisions a fresh domain for service restart.
+const TASK_COUNT: usize = if cfg!(k04_channel) { 3 } else { 2 };
+static mut TASKS: [Task; TASK_COUNT] = [EMPTY_TASK; TASK_COUNT];
+static mut ACTIVE: usize = TASK_COUNT;
+static mut ROOTS: [Tables<16>; TASK_COUNT] = [const { Tables::empty() }; TASK_COUNT];
 static mut SEQUENCE: u64 = 0;
 const _: () = {
     assert!(size_of::<Contract>() == 88);
@@ -171,13 +175,19 @@ fn record(kind: &str, fields: impl FnOnce()) {
                 .unwrap_or_else(|| fail("service-sequence")),
         );
     }
-    let prefix = if cfg!(k03_timer) { "TESSRYN_K03_TIMER" } else { "TESSRYN_K02_SERVICE" };
+    let prefix = if cfg!(k04_channel) {
+        "TESSRYN_K04"
+    } else if cfg!(k03_timer) {
+        "TESSRYN_K03_TIMER"
+    } else {
+        "TESSRYN_K02_SERVICE"
+    };
     print(format_args!("{prefix}_{kind} sequence={sequence}"));
     fields();
     print(format_args!("\n"));
 }
 fn root(domain: u64) -> &'static mut Tables<16> {
-    if !(1..=2).contains(&domain) {
+    if !(1..=TASK_COUNT as u64).contains(&domain) {
         fail("service-domain");
     }
     // Serialized CPU owner. These short references never cross user entry.
@@ -188,7 +198,7 @@ fn root(domain: u64) -> &'static mut Tables<16> {
     }
 }
 fn task(index: usize) -> Task {
-    if index >= 2 {
+    if index >= TASK_COUNT {
         fail("service-task-index");
     }
     unsafe { ptr::addr_of!(TASKS).cast::<Task>().add(index).read() }
@@ -640,6 +650,52 @@ fn baseline(memory: &mut NativeMemory, domain: u64) -> Baseline {
     }
     Baseline { caps, pages }
 }
+#[cfg(not(k03_timer))]
+fn retire_baseline(adapter: &mut Adapter<'_>, domain: u64, b: Baseline) -> (Accounting, usize) {
+    for (i, va) in [STACK, REQUEST].into_iter().enumerate() {
+        let p = b.pages[i];
+        checked(
+            adapter.retire(
+                NativeMapping {
+                    domain,
+                    va,
+                    page: RegionLease {
+                        physical: p.physical,
+                        length: 4096,
+                        lease: p.lease,
+                        writable: true,
+                    },
+                },
+                true,
+            ),
+            "service-baseline-retire",
+        );
+        checked(
+            adapter.memory.release(domain, b.caps[i]),
+            "service-baseline-release",
+        );
+    }
+    checked(root(domain).unmap_user(CODE), "service-code-retire");
+    // SAFETY: all tasks stopped, PCID and global pages disabled.
+    unsafe {
+        crate::k02_cpu::reload(root(domain).root());
+        crate::k02_cpu::reload(adapter.kernel_root);
+    }
+    let a = checked(
+        adapter.memory.accounting(domain),
+        "service-final-accounting",
+    );
+    let leaves = root(domain).user_leaf_count();
+    if a.charged_pages != 0
+        || a.committed_pages != 0
+        || a.reserved_pages != 0
+        || leaves != 0
+    {
+        fail("service-final-owned-state");
+    }
+    (a, leaves)
+}
+
 fn reply(t: &mut Task, r: Response) {
     t.saved.registers[14] = r.status as u64;
     t.saved.registers[12] = if r.capability != EMPTY_CAP {
@@ -763,7 +819,7 @@ fn request(
     response
 }
 
-#[cfg(not(k03_timer))]
+#[cfg(not(any(k03_timer, k04_channel)))]
 pub fn run(handoff: &crate::uefi::Handoff) -> ! {
     if case_id() > 2 {
         fail("service-case");
@@ -987,46 +1043,7 @@ pub fn run(handoff: &crate::uefi::Handoff) -> ! {
         }
         for (index, b) in baseline.into_iter().enumerate() {
             let domain = index as u64 + 1;
-            for (i, va) in [STACK, REQUEST].into_iter().enumerate() {
-                let p = b.pages[i];
-                checked(
-                    adapter.retire(
-                        NativeMapping {
-                            domain,
-                            va,
-                            page: RegionLease {
-                                physical: p.physical,
-                                length: 4096,
-                                lease: p.lease,
-                                writable: true,
-                            },
-                        },
-                        true,
-                    ),
-                    "service-baseline-retire",
-                );
-                checked(
-                    adapter.memory.release(domain, b.caps[i]),
-                    "service-baseline-release",
-                );
-            }
-            checked(root(domain).unmap_user(CODE), "service-code-retire");
-            unsafe {
-                crate::k02_cpu::reload(root(domain).root());
-                crate::k02_cpu::reload(handoff.cr3);
-            }
-            let a = checked(
-                adapter.memory.accounting(domain),
-                "service-final-accounting",
-            );
-            let leaves = root(domain).user_leaf_count();
-            if a.charged_pages != 0
-                || a.committed_pages != 0
-                || a.reserved_pages != 0
-                || leaves != 0
-            {
-                fail("service-final-owned-state");
-            }
+            let (a, leaves) = retire_baseline(&mut adapter, domain, b);
             record("FINAL", || {
                 n("domain", domain);
                 n("leaves", leaves as u64);
@@ -1050,3 +1067,6 @@ pub fn run(handoff: &crate::uefi::Handoff) -> ! {
 
 #[cfg(k03_timer)]
 include!("timer_runtime.rs");
+
+#[cfg(k04_channel)]
+include!("channel_runtime.rs");

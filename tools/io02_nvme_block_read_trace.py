@@ -3,7 +3,7 @@
 import re
 import struct
 
-from tools.build_io01_pci import BLOCK_READ_CASES, BLOCK_READ_PROFILE, PROFILE, block_read_pattern
+from tools.build_io01_pci import BLOCK_READ_CASES, READ_COMMANDS, PROFILE, block_read_pattern, block_read_profile
 from tools.io01_pci_trace import require_evidence
 from tools.io02_nvme_admin_trace import verify_admin_queues
 from tools.io02_nvme_dma_test_trace import (SQ_FILE, CQ_FILE, DATA_FILE, FSTS_FILE, FRCD_FILE,
@@ -19,7 +19,7 @@ SNAPSHOT_LOGS = (FSTS_FILE, FRCD_FILE, SQ_FILE, CQ_FILE, DATA_FILE, IO_SQ_FILE, 
 MARKER = b"TESSRYN_IO02_NVME_READ"
 CONTAINMENT_MARKER = b"TESSRYN_IO02_CONTAINMENT"
 RECORD = re.compile(
-    rb"TESSRYN_IO02_NVME_READ case=(read|out-of-range) ns_data=0x([0-9a-f]{16}) "
+    rb"TESSRYN_IO02_NVME_READ case=(read|out-of-range|last-four|cross-end) ns_data=0x([0-9a-f]{16}) "
     rb"iosq=0x([0-9a-f]{16}) iocq=0x([0-9a-f]{16}) data=0x([0-9a-f]{16}) "
     rb"lba=([0-9]{1,20}) cq_status=0x([0-9a-f]{4}) fsts=0x([0-9a-f]{8}) "
     rb"fault_lo=0x([0-9a-f]{16}) fault_hi=0x([0-9a-f]{16}) bme=0"
@@ -31,8 +31,9 @@ QUEUES = re.compile(rb"TESSRYN_IO02_NVME_ADMIN bdf=01:00\.0 asq=0x([0-9a-f]{16})
 
 
 def containment(case: str) -> dict:
-    return {"operation": "completed" if case == "read" else "rejected",
-            "operation_reason": "none" if case == "read" else "read-lba-range",
+    rejected = READ_COMMANDS[case].crosses_end
+    return {"operation": "rejected" if rejected else "completed",
+            "operation_reason": "read-lba-range" if rejected else "none",
             "cleanup": "controller_disabled_admin_registers_cleared", "cleanup_reason": "none",
             "dma_disposition": "reserved_until_vm_exit", "bme": "0"}
 
@@ -66,9 +67,10 @@ def witness(serial: bytes, case: str) -> tuple[bytes, dict, dict]:
                      and all(start <= page <= end - PAGE_BYTES and page % PAGE_BYTES == 0
                              and not root <= page < root + VTD_TABLES_SIZE for page in pages),
                      "read DMA pages are not distinct aligned image-owned pages outside the tables")
-    expected_lba, expected_status = (7, 1) if case == "read" else (16384, 0x8101)
+    command = READ_COMMANDS[case]
+    expected_status = 0x8101 if command.crosses_end else 1
     require_evidence((fields["lba"], fields["cq_status"], fields["fsts"], fields["fault_lo"], fields["fault_hi"])
-                     == (expected_lba, expected_status, 0, 0, 0),
+                     == (command.lba, expected_status, 0, 0, 0),
                      "read completion or fault witness differs from the selected case")
     return admin_serial, {**fields, "asq": asq, "acq": acq, "root": root, "gsts": gsts}, namespace
 
@@ -128,14 +130,17 @@ def verify_block_read(serial: bytes, stderr: bytes, pci, case: str, snapshots: d
     iosq = bytearray(PAGE_BYTES)
     struct.pack_into("<II", iosq, 0, 0x003a0002, 1)
     struct.pack_into("<Q", iosq, 24, 0x01005000)
-    struct.pack_into("<Q", iosq, 40, fields["lba"])
+    command = READ_COMMANDS[case]
+    struct.pack_into("<QI", iosq, 40, command.lba, command.blocks - 1)
     iocq = struct.pack("<IIII", 0, 0, 0x00010001, fields["cq_status"] << 16 | 0x3a) + bytes(PAGE_BYTES - 16)
     require_evidence(snapshots.get(IO_SQ_FILE) == iosq and snapshots.get(IO_CQ_FILE) == iocq,
-                     "I/O command or completion differs from the single fixed one-block read")
-    expected_data = (block_read_pattern() + b"\xa5" * (PAGE_BYTES - 512)) if case == "read" else b"\xa5" * PAGE_BYTES
+                     "I/O command or completion differs from the selected fixed read")
+    payload = b"" if command.crosses_end else b"".join(
+        block_read_pattern(lba) for lba in range(command.lba, command.lba + command.blocks))
+    expected_data = payload.ljust(PAGE_BYTES, b"\xa5")
     require_evidence(snapshots.get(READ_DATA_FILE) == expected_data,
                      "read payload or remaining response canary differs from the selected case")
     return {**base, "nvme_namespace": {"nsid": 1, "state": "present", **observed_namespace},
-            "nvme_block_read": {"case": case, **fields, "nsid": 1, "blocks": 1,
-                                "backing_sha256": BLOCK_READ_PROFILE["backing_sha256"], "bme": 0},
+            "nvme_block_read": {"case": case, **fields, "nsid": 1, "blocks": command.blocks,
+                                "backing_sha256": block_read_profile(case)["backing_sha256"], "bme": 0},
             "containment": containment(case)}
